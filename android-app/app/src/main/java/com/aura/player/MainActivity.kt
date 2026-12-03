@@ -1,4 +1,4 @@
-package com.aura.player
+package com.aura.ultraplayer
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
