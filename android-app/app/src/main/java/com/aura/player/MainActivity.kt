@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -115,6 +116,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var progress by remember { mutableFloatStateOf(0f) }
     var elapsedSeconds by remember { mutableDoubleStateOf(0.0) }
     var durationSeconds by remember { mutableDoubleStateOf(0.0) }
+    var sampleRateHz by remember { mutableIntStateOf(0) }
+    var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var isUserScrubbing by remember { mutableStateOf(false) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
@@ -140,9 +143,13 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         val loaded = loadTrackInRust(context, playlist[idx])
         if (loaded) {
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
+            sampleRateHz = AudioBridge.nativeGetSampleRate()
+            trackFormat = detectAudioFormat(context, playlist[idx])
             setPlaybackPlaying(true)
         } else {
             durationSeconds = 0.0
+            sampleRateHz = 0
+            trackFormat = "LOSSLESS"
             setPlaybackPlaying(false)
         }
     }
@@ -224,11 +231,23 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             ?: "Sin pista activa"
     }
 
-    val currentSubtitle = remember(playlist, currentIndex, coreReady, precisionBits) {
+    val sampleRateKhzText = remember(sampleRateHz) {
+        if (sampleRateHz > 0) {
+            String.format(Locale.US, "%.1f kHz", sampleRateHz / 1000.0)
+        } else {
+            "--.- kHz"
+        }
+    }
+
+    val audioSpecBadge = remember(playlist, trackFormat, sampleRateKhzText) {
+        if (playlist.isEmpty()) "LOSSLESS" else "$trackFormat • $sampleRateKhzText"
+    }
+
+    val currentSubtitle = remember(playlist, currentIndex, coreReady, precisionBits, trackFormat, sampleRateKhzText) {
         if (playlist.isEmpty()) {
             if (coreReady) "Motor ${precisionBits}-Bit Float • Lossless" else "Toca la carpeta para cargar música"
         } else {
-            "Pista ${currentIndex + 1} de ${playlist.size} • ${precisionBits}-Bit DSP"
+            "Pista ${currentIndex + 1} de ${playlist.size} • $trackFormat • $sampleRateKhzText"
         }
     }
 
@@ -302,6 +321,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         precisionBits = precisionBits,
                         trackName = currentTrackName,
                         subtitle = currentSubtitle,
+                        audioSpecBadge = audioSpecBadge,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
                         repeatMode = repeatMode,
@@ -523,6 +543,7 @@ private fun ExpandedNowPlayingScreen(
     precisionBits: Int,
     trackName: String,
     subtitle: String,
+    audioSpecBadge: String,
     isPlaying: Boolean,
     isShuffle: Boolean,
     repeatMode: Int,
@@ -636,10 +657,11 @@ private fun ExpandedNowPlayingScreen(
                     fontSize = 12.sp
                 )
                 Text(
-                    text = "LOSSLESS",
-                    color = TextSecondary.copy(alpha = 0.75f),
+                    text = audioSpecBadge,
+                    color = TextSecondary.copy(alpha = 0.85f),
                     fontSize = 10.sp,
-                    letterSpacing = 1.4.sp
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.2.sp
                 )
                 Text(
                     text = if (durSecs > 0) "%02d:%02d".format(durSecs / 60, durSecs % 60) else "--:--",
@@ -720,6 +742,7 @@ private fun CollapsedHomeWithPillPlayer(
     onSkipNext: () -> Unit,
     onExpand: () -> Unit
 ) {
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -815,6 +838,7 @@ private fun CollapsedHomeWithPillPlayer(
                     itemsIndexed(playlist) { index, uri ->
                         val isCurrent = index == currentIndex
                         val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Pista ${index + 1}"
+                        val itemFormat = remember(uri) { detectAudioFormat(context, uri) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -851,7 +875,7 @@ private fun CollapsedHomeWithPillPlayer(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "FLAC • 64-Bit Float",
+                                    text = "$itemFormat • 64-Bit Float",
                                     color = TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -1254,6 +1278,34 @@ private fun SmokedArtworkCard(isPlaying: Boolean) {
             tint = TextPrimary.copy(alpha = if (isPlaying) 0.85f else 0.42f),
             modifier = Modifier.size(92.dp)
         )
+    }
+}
+
+private fun detectAudioFormat(context: Context, uri: Uri): String {
+    val fromName = uri.lastPathSegment
+        ?.substringAfterLast('/')
+        ?.substringAfterLast('.', missingDelimiterValue = "")
+        ?.uppercase(Locale.US)
+        ?.takeIf { it.isNotBlank() && it.length in 2..5 }
+
+    if (fromName != null) {
+        return when (fromName) {
+            "M4A" -> "ALAC / AAC"
+            else -> fromName
+        }
+    }
+
+    val mimeSubtype = context.contentResolver.getType(uri)
+        ?.substringAfter('/')
+        ?.uppercase(Locale.US)
+        ?.takeIf { it.isNotBlank() && it != "OCTET-STREAM" }
+
+    return when (mimeSubtype) {
+        "X-FLAC", "FLAC" -> "FLAC"
+        "X-WAV", "WAV", "VND.WAVE" -> "WAV"
+        "MPEG" -> "MP3"
+        "MP4" -> "M4A"
+        else -> mimeSubtype ?: "AUDIO"
     }
 }
 
