@@ -1,92 +1,34 @@
 pub mod decoder;
-pub mod dsp;
+pub mod output;
 
-use decoder::SymphoniaRingPlayer;
-use dsp::DspChain64;
+use std::sync::{
+    atomic::Ordering,
+    Arc, Mutex, OnceLock,
+};
+
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jdouble, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use ringbuf::traits::{Consumer, Split};
-use ringbuf::HeapRb;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 
-const RING_BUFFER_CAPACITY: usize = 65_536;
+use crate::decoder::SymphoniaRingPlayer;
+use crate::output::{OboeEngine, PlaybackState};
 
-pub struct EngineState {
-    pub is_playing: AtomicBool,
+struct AudioEngineController {
+    state: Arc<PlaybackState>,
+    engine: Option<OboeEngine>,
+    active_sample_rate: u32,
 }
 
-pub struct AuraEngine {
-    pub state: Arc<EngineState>,
-    pub dsp: DspChain64,
-    pub player: Option<SymphoniaRingPlayer>,
-    _producer: ringbuf::HeapProd<f64>,
-    consumer: ringbuf::HeapCons<f64>,
-}
+static CONTROLLER: OnceLock<Mutex<AudioEngineController>> = OnceLock::new();
 
-impl AuraEngine {
-    pub fn new(sample_rate: f64) -> Self {
-        let rb = HeapRb::<f64>::new(RING_BUFFER_CAPACITY);
-        let (producer, consumer) = rb.split();
-
-        Self {
-            state: Arc::new(EngineState {
-                is_playing: AtomicBool::new(false),
-            }),
-            dsp: DspChain64::new(sample_rate),
-            player: None,
-            _producer: producer,
-            consumer,
-        }
-    }
-
-    pub fn load_file(&mut self, path: &str) -> Result<(u32, usize), String> {
-        let player = SymphoniaRingPlayer::open_file(path, RING_BUFFER_CAPACITY)?;
-        let info = player.track_info;
-        self.dsp = DspChain64::new(info.sample_rate as f64);
-        self.player = Some(player);
-        self.state.is_playing.store(true, Ordering::Release);
-        Ok((info.sample_rate, info.channels))
-    }
-
-    pub fn render_audio(&mut self, output: &mut [f32]) {
-        if !self.state.is_playing.load(Ordering::Acquire) {
-            output.fill(0.0);
-            return;
-        }
-
-        if let Some(player) = self.player.as_mut() {
-            let mut decoded = vec![0.0_f64; output.len()];
-            let read = player.pop_samples(&mut decoded);
-            let mut idx = 0;
-
-            for frame in output.chunks_exact_mut(2) {
-                let l = if idx < read { decoded[idx] } else { 0.0 };
-                let r = if idx + 1 < read { decoded[idx + 1] } else { l };
-                idx += 2;
-
-                let (out_l, out_r) = self.dsp.process_stereo(l, r);
-                frame[0] = out_l;
-                frame[1] = out_r;
-            }
-            return;
-        }
-
-        for frame in output.chunks_exact_mut(2) {
-            let l = self.consumer.try_pop().unwrap_or(0.0);
-            let r = self.consumer.try_pop().unwrap_or(0.0);
-            let (out_l, out_r) = self.dsp.process_stereo(l, r);
-            frame[0] = out_l;
-            frame[1] = out_r;
-        }
-    }
-}
-
-static GLOBAL_ENGINE: OnceLock<Mutex<AuraEngine>> = OnceLock::new();
-
-fn engine() -> &'static Mutex<AuraEngine> {
-    GLOBAL_ENGINE.get_or_init(|| Mutex::new(AuraEngine::new(48_000.0)))
+fn get_controller() -> &'static Mutex<AudioEngineController> {
+    CONTROLLER.get_or_init(|| {
+        Mutex::new(AudioEngineController {
+            state: PlaybackState::new(),
+            engine: None,
+            active_sample_rate: 48_000,
+        })
+    })
 }
 
 #[no_mangle]
@@ -94,11 +36,21 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
-    android_logger::init_once(
-        android_logger::Config::default().with_max_level(log::LevelFilter::Info),
-    );
-    let _ = engine();
-    log::info!("Aura Ultra Audio Core + Symphonia + DSP HQ-64 inicializados");
+    let Ok(mut ctrl) = get_controller().lock() else {
+        return JNI_FALSE;
+    };
+
+    if ctrl.engine.is_none() {
+        let state_clone = Arc::clone(&ctrl.state);
+        match OboeEngine::start(state_clone, None) {
+            Ok(engine) => {
+                ctrl.active_sample_rate = engine.sample_rate.max(1) as u32;
+                ctrl.engine = Some(engine);
+            }
+            Err(_) => return JNI_FALSE,
+        }
+    }
+
     JNI_TRUE
 }
 
@@ -126,23 +78,96 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     _class: JClass,
     path: JString,
 ) -> jboolean {
-    let Ok(path_str) = env.get_string(&path) else {
+    let Ok(rust_path) = env.get_string(&path) else {
         return JNI_FALSE;
     };
-    let path_rust: String = path_str.into();
+    let path_str: String = rust_path.into();
 
-    let Ok(mut guard) = engine().lock() else {
+    // Abrimos y decodificamos la pista con un ring buffer de ~262,144 muestras f64.
+    let Ok(new_player) = SymphoniaRingPlayer::open_file(&path_str, 262_144) else {
         return JNI_FALSE;
     };
 
-    match guard.load_file(&path_rust) {
-        Ok((sr, ch)) => {
-            log::info!("Archivo cargado en Symphonia: {} ({} Hz, {} ch)", path_rust, sr, ch);
-            JNI_TRUE
+    let track_rate = new_player.track_info.sample_rate as i32;
+
+    let Ok(mut ctrl) = get_controller().lock() else {
+        return JNI_FALSE;
+    };
+
+    // Si cambió el sample rate de la pista, reiniciamos el stream de Oboe para igualarlo.
+    if ctrl.engine.is_none() || ctrl.active_sample_rate != new_player.track_info.sample_rate {
+        if let Some(mut old_engine) = ctrl.engine.take() {
+            old_engine.stop();
         }
-        Err(err) => {
-            log::error!("Error cargando archivo {}: {}", path_rust, err);
-            JNI_FALSE
+        let state_clone = Arc::clone(&ctrl.state);
+        if let Ok(new_engine) = OboeEngine::start(state_clone, Some(track_rate)) {
+            ctrl.active_sample_rate = new_engine.sample_rate.max(1) as u32;
+            ctrl.engine = Some(new_engine);
         }
+    }
+
+    ctrl.state.reset_position();
+    if let Ok(mut player_guard) = ctrl.state.player.lock() {
+        *player_guard = Some(new_player);
+    } else {
+        return JNI_FALSE;
+    }
+
+    ctrl.state.is_playing.store(true, Ordering::Relaxed);
+    JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePlay(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.is_playing.store(true, Ordering::Relaxed);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePause(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.is_playing.store(false, Ordering::Relaxed);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetGain(
+    _env: JNIEnv,
+    _class: JClass,
+    gain: jdouble,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.set_gain(gain);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetSampleRate(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.active_sample_rate as jint
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPositionSeconds(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jdouble {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.position_seconds(ctrl.active_sample_rate)
+    } else {
+        0.0
     }
 }
