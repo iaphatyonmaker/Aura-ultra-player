@@ -78,7 +78,7 @@ impl SymphoniaRingPlayer {
             .map_err(|e| format!("Error creando decodificador Symphonia: {e}"))?;
 
         let rb = HeapRb::<f64>::new(ring_capacity_samples.max(8192));
-        let (mut producer, consumer) = rb.split();
+        let (mut producer, consumer) = Split::split(rb);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
 
