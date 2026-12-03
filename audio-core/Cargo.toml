@@ -1,0 +1,22 @@
+[package]
+name = "aura_audio_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "aura_audio_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+oboe = "0.6"
+ringbuf = "0.4"
+symphonia = { version = "0.5", features = ["all"] }
+log = "0.4"
+android_logger = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
