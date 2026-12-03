@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -48,7 +46,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,7 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// Paleta oscura elegante y madura inspirada en tu captura
+// Paleta oscura elegante y madura
 private val BgDark = Color(0xFF0A0B0E)
 private val PillGlassStart = Color(0xFF232734).copy(alpha = 0.92f)
 private val PillGlassEnd = Color(0xFF171922).copy(alpha = 0.95f)
@@ -96,7 +93,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var isNowPlayingExpanded by remember { mutableStateOf(true) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Inicio, 1: Buscar, 2: Biblioteca
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -173,7 +169,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    // Luz difuminada ambiental muy suave
     val ambientTransition = rememberInfiniteTransition(label = "bgBlur")
     val drift by ambientTransition.animateFloat(
         initialValue = -0.05f,
@@ -195,7 +190,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             .fillMaxSize()
             .background(BgDark)
     ) {
-        // Fondo con difusión ambiental sutil
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
@@ -221,11 +215,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             targetState = isNowPlayingExpanded,
             transitionSpec = {
                 if (targetState) {
-                    (slideInVertically { it / 4 } + fadeIn(tween(260)))
+                    (slideInVertically { it / 3 } + fadeIn(tween(260)))
                         .togetherWith(fadeOut(tween(180)))
                 } else {
                     fadeIn(tween(220))
-                        .togetherWith(slideOutVertically { it / 4 } + fadeOut(tween(220)))
+                        .togetherWith(slideOutVertically { it / 3 } + fadeOut(tween(220)))
                 }
             },
             label = "playerSheetTransition"
@@ -251,8 +245,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 )
             } else {
                 CollapsedHomeWithPillPlayer(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it },
                     playlist = playlist,
                     currentIndex = currentIndex,
                     currentTrackName = currentTrackName,
@@ -312,7 +304,6 @@ private fun ExpandedNowPlayingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Barra superior: bajar pestaña, indicador técnico y carpeta
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -345,10 +336,8 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
-        // Carátula difuminada elegante
         SmokedArtworkCard(isPlaying = isPlaying)
 
-        // Título y subtítulo
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -371,7 +360,6 @@ private fun ExpandedNowPlayingScreen(
             )
         }
 
-        // Barra medidora fina
         Column(modifier = Modifier.fillMaxWidth()) {
             ThinPrecisionScrubber(
                 progress = progress,
@@ -402,7 +390,6 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
-        // Controles de transporte puros con iconos estilizados de trazo fino (sin cajas alrededor)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -461,8 +448,6 @@ private fun ExpandedNowPlayingScreen(
 
 @Composable
 private fun CollapsedHomeWithPillPlayer(
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
     playlist: List<Uri>,
     currentIndex: Int,
     currentTrackName: String,
@@ -480,7 +465,7 @@ private fun CollapsedHomeWithPillPlayer(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Barra superior estilo SWAY (Logo + píldora de búsqueda + icono de ajustes/ecualizador)
+        // Barra superior limpia (Logo AURA + búsqueda/abrir archivos + ajustes)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -532,7 +517,7 @@ private fun CollapsedHomeWithPillPlayer(
             }
         }
 
-        // Lista de canciones con miniaturas redondeadas y puntos de menú
+        // Lista de canciones
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -635,7 +620,7 @@ private fun CollapsedHomeWithPillPlayer(
             }
         }
 
-        // BLOQUE FLOTANTE EN PÍLDORA (Exacto al bloque con disco + título + subtítulo + || + |>| de tu captura)
+        // BLOQUE FLOTANTE EN PÍLDORA HASTA ABAJO (sin barra de Inicio/Buscar/Biblioteca debajo)
         SwayFloatingPillMiniPlayer(
             trackName = currentTrackName,
             subtitle = currentSubtitle,
@@ -644,41 +629,6 @@ private fun CollapsedHomeWithPillPlayer(
             onSkipNext = onSkipNext,
             onExpand = onExpand
         )
-
-        // Barra inferior minimalista (Inicio / Buscar / Biblioteca)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(BgDark)
-                .padding(top = 6.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BottomNavItem(
-                icon = if (selectedTab == 0) Icons.Rounded.Home else Icons.Outlined.Home,
-                label = "Inicio",
-                selected = selectedTab == 0,
-                onClick = { onSelectTab(0) }
-            )
-            BottomNavItem(
-                icon = Icons.Outlined.Search,
-                label = "Buscar",
-                selected = selectedTab == 1,
-                onClick = {
-                    onSelectTab(1)
-                    onOpenFiles()
-                }
-            )
-            BottomNavItem(
-                icon = Icons.Outlined.QueueMusic,
-                label = "Biblioteca",
-                selected = selectedTab == 2,
-                onClick = {
-                    onSelectTab(2)
-                    onOpenFiles()
-                }
-            )
-        }
     }
 }
 
@@ -704,9 +654,9 @@ private fun SwayFloatingPillMiniPlayer(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp)
             .shadow(
-                elevation = 16.dp,
+                elevation = 18.dp,
                 shape = CircleShape,
                 ambientColor = Color.Black,
                 spotColor = Color.Black
@@ -731,7 +681,6 @@ private fun SwayFloatingPillMiniPlayer(
             .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Disco circular a la izquierda dentro de la píldora
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -756,7 +705,6 @@ private fun SwayFloatingPillMiniPlayer(
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        // Título y subtítulo exactamente como "El Telefono Carpintero / Las Ardillitas..."
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = trackName,
@@ -778,7 +726,6 @@ private fun SwayFloatingPillMiniPlayer(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // Icono Pausa (||) o Play fino sin caja alrededor
         CleanTouchBox(size = 38.dp, onClick = onTogglePlay) {
             if (isPlaying) {
                 SwayPauseIcon(
@@ -795,7 +742,6 @@ private fun SwayFloatingPillMiniPlayer(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // Icono Siguiente (|>|) de trazo fino exacto al de la captura
         CleanTouchBox(size = 38.dp, onClick = onSkipNext) {
             SwaySkipNextIcon(
                 tint = TextPrimary,
@@ -805,41 +751,6 @@ private fun SwayFloatingPillMiniPlayer(
     }
 }
 
-@Composable
-private fun BottomNavItem(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val color = if (selected) TextPrimary else TextSecondary
-    Column(
-        modifier = Modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = color,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = label,
-            color = color,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-        )
-    }
-}
-
-// Icono Pausa (||) limpio y estilizado como en tu captura
 @Composable
 private fun SwayPauseIcon(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -863,7 +774,6 @@ private fun SwayPauseIcon(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// Icono Play de trazo fino elegante (estilo outlined de la captura)
 @Composable
 private fun SwayPlayIcon(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -886,7 +796,6 @@ private fun SwayPlayIcon(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// Icono SkipNext (|>|) de trazo fino con triángulo hueco y barra vertical derecha
 @Composable
 private fun SwaySkipNextIcon(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -916,7 +825,6 @@ private fun SwaySkipNextIcon(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-// Icono SkipPrevious (|<|) simétrico de trazo fino
 @Composable
 private fun SwaySkipPreviousIcon(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
