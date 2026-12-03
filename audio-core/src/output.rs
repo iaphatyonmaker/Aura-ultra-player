@@ -44,6 +44,11 @@ impl PlaybackState {
         self.frames_played.store(0, Ordering::Relaxed);
     }
 
+    pub fn set_position_seconds(&self, seconds: f64, sample_rate: u32) {
+        let frames = (seconds.max(0.0) * sample_rate as f64).round() as u64;
+        self.frames_played.store(frames, Ordering::Relaxed);
+    }
+
     pub fn position_seconds(&self, sample_rate: u32) -> f64 {
         if sample_rate == 0 {
             return 0.0;
@@ -66,7 +71,6 @@ impl AudioOutputCallback for AuraOboeCallback {
         _stream: &mut dyn AudioOutputStreamSafe,
         audio_data: &mut [(f32, f32)],
     ) -> DataCallbackResult {
-        // Si está en pausa, entregamos silencio limpio sin consumir el ring buffer.
         if !self.state.is_playing.load(Ordering::Relaxed) {
             for frame in audio_data.iter_mut() {
                 *frame = (0.0, 0.0);
@@ -75,7 +79,7 @@ impl AudioOutputCallback for AuraOboeCallback {
         }
 
         let num_frames = audio_data.len();
-        let needed_samples = num_frames * 2; // Estéreo interleaved (L, R)
+        let needed_samples = num_frames * 2;
 
         if self.scratch_f64.len() < needed_samples {
             self.scratch_f64.resize(needed_samples, 0.0);
@@ -84,12 +88,10 @@ impl AudioOutputCallback for AuraOboeCallback {
         let gain = self.state.get_gain();
         let mut read_samples = 0;
 
-        // try_lock evita bloqueos de prioridad en el hilo de tiempo real de audio.
         if let Ok(mut guard) = self.state.player.try_lock() {
             if let Some(ref mut player) = *guard {
                 let channels = player.track_info.channels.max(1);
                 if channels == 1 {
-                    // Si la pista es mono, leemos num_frames y duplicamos a L/R.
                     read_samples = player.pop_samples(&mut self.scratch_f64[..num_frames]);
                     for i in (0..read_samples).rev() {
                         let s = self.scratch_f64[i];
@@ -105,14 +107,12 @@ impl AudioOutputCallback for AuraOboeCallback {
 
         let frames_read = read_samples / 2;
 
-        // Procesamiento DSP en 64 bits (f64) antes de bajar a f32 para el DAC de Android.
         for i in 0..frames_read {
             let left_64 = (self.scratch_f64[i * 2] * gain).clamp(-1.0, 1.0);
             let right_64 = (self.scratch_f64[i * 2 + 1] * gain).clamp(-1.0, 1.0);
             audio_data[i] = (left_64 as f32, right_64 as f32);
         }
 
-        // Rellenar con silencio el resto si hubo underrun o terminó la pista.
         for frame in audio_data.iter_mut().skip(frames_read) {
             *frame = (0.0, 0.0);
         }
@@ -133,7 +133,6 @@ pub struct OboeEngine {
 }
 
 impl OboeEngine {
-    /// Abre e inicia el stream de salida de baja latencia de Android (AAudio / OpenSL ES).
     pub fn start(state: Arc<PlaybackState>, preferred_sample_rate: Option<i32>) -> Result<Self, String> {
         let target_rate = preferred_sample_rate
             .filter(|&r| r > 0)
