@@ -1,6 +1,8 @@
 package com.aura.ultraplayer
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +21,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,12 +51,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +95,13 @@ private enum class LibrarySection(val title: String) {
     FOLDERS("Carpetas")
 }
 
+private data class TrackMetadata(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val artwork: ImageBitmap?
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,6 +136,16 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isUserScrubbing by remember { mutableStateOf(false) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
+    var currentMetadata by remember {
+        mutableStateOf(
+            TrackMetadata(
+                title = "Sin pista activa",
+                artist = "",
+                album = "",
+                artwork = null
+            )
+        )
+    }
     var isNowPlayingExpanded by remember { mutableStateOf(true) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
@@ -145,15 +168,17 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun playIndex(idx: Int) {
         if (playlist.isEmpty() || idx !in playlist.indices) return
+        val selectedUri = playlist[idx]
         currentIndex = idx
+        currentMetadata = extractTrackMetadata(context, selectedUri)
         progress = 0f
         elapsedSeconds = 0.0
-        val loaded = loadTrackInRust(context, playlist[idx])
+        val loaded = loadTrackInRust(context, selectedUri)
         if (loaded) {
             AudioBridge.nativeSetGain(dspGain.toDouble())
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            trackFormat = detectAudioFormat(context, playlist[idx])
+            trackFormat = detectAudioFormat(context, selectedUri)
             setPlaybackPlaying(true)
         } else {
             durationSeconds = 0.0
@@ -233,11 +258,17 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    val currentTrackName = remember(playlist, currentIndex) {
-        playlist.getOrNull(currentIndex)
-            ?.lastPathSegment
-            ?.substringAfterLast('/')
-            ?: "Sin pista activa"
+    val currentTrackName = remember(playlist, currentIndex, currentMetadata) {
+        if (playlist.isEmpty()) {
+            "Sin pista activa"
+        } else {
+            currentMetadata.title.ifBlank {
+                playlist.getOrNull(currentIndex)
+                    ?.lastPathSegment
+                    ?.substringAfterLast('/')
+                    ?: "Pista ${currentIndex + 1}"
+            }
+        }
     }
 
     val sampleRateKhzText = remember(sampleRateHz) {
@@ -252,11 +283,26 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         if (playlist.isEmpty()) "LOSSLESS" else "$trackFormat • $sampleRateKhzText"
     }
 
-    val currentSubtitle = remember(playlist, currentIndex, coreReady, precisionBits, trackFormat, sampleRateKhzText) {
+    val currentSubtitle = remember(
+        playlist,
+        currentIndex,
+        currentMetadata,
+        coreReady,
+        precisionBits,
+        trackFormat,
+        sampleRateKhzText
+    ) {
         if (playlist.isEmpty()) {
             if (coreReady) "Motor ${precisionBits}-Bit Float • Lossless" else "Toca la carpeta para cargar música"
         } else {
-            "Pista ${currentIndex + 1} de ${playlist.size} • $trackFormat • $sampleRateKhzText"
+            val artistOrAlbum = listOf(currentMetadata.artist, currentMetadata.album)
+                .filter { it.isNotBlank() }
+                .joinToString(" — ")
+            if (artistOrAlbum.isNotBlank()) {
+                "$artistOrAlbum • $trackFormat • $sampleRateKhzText"
+            } else {
+                "Pista ${currentIndex + 1} de ${playlist.size} • $trackFormat • $sampleRateKhzText"
+            }
         }
     }
 
@@ -330,6 +376,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         precisionBits = precisionBits,
                         trackName = currentTrackName,
                         subtitle = currentSubtitle,
+                        albumName = currentMetadata.album,
+                        artwork = currentMetadata.artwork,
                         audioSpecBadge = audioSpecBadge,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
@@ -366,6 +414,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         currentIndex = currentIndex,
                         currentTrackName = currentTrackName,
                         currentSubtitle = currentSubtitle,
+                        artwork = currentMetadata.artwork,
                         isPlaying = isPlaying,
                         onOpenDrawer = { isDrawerOpen = true },
                         onSelectTrack = { idx -> playIndex(idx) },
@@ -554,6 +603,8 @@ private fun ExpandedNowPlayingScreen(
     precisionBits: Int,
     trackName: String,
     subtitle: String,
+    albumName: String,
+    artwork: ImageBitmap?,
     audioSpecBadge: String,
     isPlaying: Boolean,
     isShuffle: Boolean,
@@ -626,7 +677,11 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
-        SmokedArtworkCard(isPlaying = isPlaying)
+        SmokedArtworkCard(
+            isPlaying = isPlaying,
+            artwork = artwork,
+            albumName = albumName
+        )
 
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -820,6 +875,7 @@ private fun CollapsedHomeWithPillPlayer(
     currentIndex: Int,
     currentTrackName: String,
     currentSubtitle: String,
+    artwork: ImageBitmap?,
     isPlaying: Boolean,
     onOpenDrawer: () -> Unit,
     onSelectTrack: (Int) -> Unit,
@@ -923,8 +979,21 @@ private fun CollapsedHomeWithPillPlayer(
                 ) {
                     itemsIndexed(playlist) { index, uri ->
                         val isCurrent = index == currentIndex
-                        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Pista ${index + 1}"
+                        val meta = remember(uri) { extractTrackMetadata(context, uri) }
+                        val fallbackName = uri.lastPathSegment?.substringAfterLast('/') ?: "Pista ${index + 1}"
+                        val displayTitle = meta.title.ifBlank { fallbackName }
                         val itemFormat = remember(uri) { detectAudioFormat(context, uri) }
+                        val detailText = remember(meta, itemFormat) {
+                            val artistAlbum = listOf(meta.artist, meta.album)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • ")
+                            if (artistAlbum.isNotBlank()) {
+                                "$artistAlbum • $itemFormat"
+                            } else {
+                                "$itemFormat • 64-Bit Float"
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -942,17 +1011,26 @@ private fun CollapsedHomeWithPillPlayer(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Album,
-                                    contentDescription = null,
-                                    tint = if (isCurrent) SoftAccent else TextSecondary,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                if (meta.artwork != null) {
+                                    Image(
+                                        bitmap = meta.artwork,
+                                        contentDescription = displayTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Album,
+                                        contentDescription = null,
+                                        tint = if (isCurrent) SoftAccent else TextSecondary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = name,
+                                    text = displayTitle,
                                     color = if (isCurrent) SoftAccent else TextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
@@ -961,9 +1039,11 @@ private fun CollapsedHomeWithPillPlayer(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "$itemFormat • 64-Bit Float",
+                                    text = detailText,
                                     color = TextSecondary,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Icon(
@@ -981,6 +1061,7 @@ private fun CollapsedHomeWithPillPlayer(
         SwayFloatingPillMiniPlayer(
             trackName = currentTrackName,
             subtitle = currentSubtitle,
+            artwork = artwork,
             isPlaying = isPlaying,
             onTogglePlay = onTogglePlay,
             onSkipNext = onSkipNext,
@@ -993,6 +1074,7 @@ private fun CollapsedHomeWithPillPlayer(
 private fun SwayFloatingPillMiniPlayer(
     trackName: String,
     subtitle: String,
+    artwork: ImageBitmap?,
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onSkipNext: () -> Unit,
@@ -1051,6 +1133,16 @@ private fun SwayFloatingPillMiniPlayer(
                 .rotate(discRotation),
             contentAlignment = Alignment.Center
         ) {
+            if (artwork != null) {
+                Image(
+                    bitmap = artwork,
+                    contentDescription = trackName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(14.dp)
@@ -1329,7 +1421,11 @@ private fun ThinPrecisionScrubber(
 }
 
 @Composable
-private fun SmokedArtworkCard(isPlaying: Boolean) {
+private fun SmokedArtworkCard(
+    isPlaying: Boolean,
+    artwork: ImageBitmap?,
+    albumName: String
+) {
     val cardScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.015f else 0.985f,
         animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
@@ -1358,12 +1454,65 @@ private fun SmokedArtworkCard(isPlaying: Boolean) {
             .border(1.dp, SubtleBorder, RoundedCornerShape(26.dp)),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Outlined.Album,
-            contentDescription = null,
-            tint = TextPrimary.copy(alpha = if (isPlaying) 0.85f else 0.42f),
-            modifier = Modifier.size(88.dp)
+        if (artwork != null) {
+            Image(
+                bitmap = artwork,
+                contentDescription = albumName.ifBlank { "Carátula del álbum" },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.Album,
+                contentDescription = null,
+                tint = TextPrimary.copy(alpha = if (isPlaying) 0.85f else 0.42f),
+                modifier = Modifier.size(88.dp)
+            )
+        }
+    }
+}
+
+private fun extractTrackMetadata(context: Context, uri: Uri): TrackMetadata {
+    val fallbackTitle = uri.lastPathSegment
+        ?.substringAfterLast('/')
+        ?.substringBeforeLast('.')
+        ?: "Pista de audio"
+
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: fallbackTitle
+        val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            ?.trim()
+            ?: ""
+        val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            ?.trim()
+            ?: ""
+        val pictureBytes = retriever.embeddedPicture
+        val bitmap = pictureBytes?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+        TrackMetadata(
+            title = title,
+            artist = artist,
+            album = album,
+            artwork = bitmap
         )
+    } catch (_: Exception) {
+        TrackMetadata(
+            title = fallbackTitle,
+            artist = "",
+            album = "",
+            artwork = null
+        )
+    } finally {
+        try {
+            retriever.release()
+        } catch (_: Exception) {
+        }
     }
 }
 
