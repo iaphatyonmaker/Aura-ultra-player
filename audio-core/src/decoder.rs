@@ -7,7 +7,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use ringbuf::traits::{Consumer, Producer, Split};
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapRb};
 use symphonia::core::audio::{AudioBuffer, AudioBufferRef, Signal};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -103,7 +103,6 @@ impl SymphoniaRingPlayer {
             let mut interleaved_f64: Vec<f64> = Vec::with_capacity(8192);
 
             while !thread_stop.load(Ordering::Relaxed) {
-                // Revisar si se solicitó un salto (seek) a otro segundo
                 let req_bits = thread_seek.swap(NO_SEEK_SENTINEL, Ordering::AcqRel);
                 if req_bits != NO_SEEK_SENTINEL {
                     let target_secs = f64::from_bits(req_bits).max(0.0);
@@ -130,7 +129,6 @@ impl SymphoniaRingPlayer {
                     Err(SymphoniaError::IoError(ref err))
                         if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                     {
-                        // Esperamos por si el usuario hace seek hacia atrás al terminar la pista
                         thread::sleep(Duration::from_millis(20));
                         continue;
                     }
@@ -160,7 +158,6 @@ impl SymphoniaRingPlayer {
 
                 let mut offset = 0;
                 while offset < interleaved_f64.len() && !thread_stop.load(Ordering::Relaxed) {
-                    // Si llega un nuevo seek mientras el buffer está lleno, abortamos el bloque viejo
                     if thread_seek.load(Ordering::Acquire) != NO_SEEK_SENTINEL {
                         break;
                     }
