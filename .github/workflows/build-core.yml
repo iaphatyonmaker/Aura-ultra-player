@@ -14,13 +14,6 @@ jobs:
       - name: Descargar código fuente
         uses: actions/checkout@v4
 
-      - name: Configurar Android NDK
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
-          ndk-version: r26d
-          add-to-path: false
-
       - name: Instalar Rust y target ARM64
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -32,9 +25,9 @@ jobs:
       - name: Compilar libaura_audio_core.so (Release ARM64)
         working-directory: audio-core
         env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_ROOT }}
         run: |
-          cargo ndk -t arm64-v8a -p 26 -o ./jniLibs build --release
+          cargo ndk -t arm64-v8a --platform 26 -o ./jniLibs build --release
 
       - name: Subir librería compilada (.so)
         uses: actions/upload-artifact@v4
