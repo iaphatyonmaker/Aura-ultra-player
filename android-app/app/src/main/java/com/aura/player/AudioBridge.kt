@@ -9,4 +9,9 @@ object AudioBridge {
     external fun nativeGetPrecisionBits(): Int
     external fun nativeTestDspGain(sample: Double, gain: Double): Double
     external fun nativeLoadFile(path: String): Boolean
+    external fun nativePlay()
+    external fun nativePause()
+    external fun nativeSetGain(gain: Double)
+    external fun nativeGetSampleRate(): Int
+    external fun nativeGetPositionSeconds(): Double
 }
