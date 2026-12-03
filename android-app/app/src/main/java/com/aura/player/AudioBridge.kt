@@ -1,3 +1,5 @@
+package com.aura.ultraplayer
+
 object AudioBridge {
     init {
         System.loadLibrary("aura_audio_core")
