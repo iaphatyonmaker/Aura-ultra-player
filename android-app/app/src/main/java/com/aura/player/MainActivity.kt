@@ -113,19 +113,35 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) }
-    var progress by remember { mutableFloatStateOf(0.28f) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var elapsedSeconds by remember { mutableDoubleStateOf(0.0) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var isNowPlayingExpanded by remember { mutableStateOf(true) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
 
+    fun setPlaybackPlaying(play: Boolean) {
+        if (play) {
+            AudioBridge.nativePlay()
+            isPlaying = true
+        } else {
+            AudioBridge.nativePause()
+            isPlaying = false
+        }
+    }
+
     fun playIndex(idx: Int) {
         if (playlist.isEmpty() || idx !in playlist.indices) return
         currentIndex = idx
         progress = 0f
+        elapsedSeconds = 0.0
         val loaded = loadTrackInRust(context, playlist[idx])
-        isPlaying = loaded
+        if (loaded) {
+            setPlaybackPlaying(true)
+        } else {
+            setPlaybackPlaying(false)
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -140,22 +156,28 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     LaunchedEffect(isPlaying, playlist.size, repeatMode) {
         while (isPlaying) {
             delay(150L)
-            if (progress < 1f) {
+            val realPos = AudioBridge.nativeGetPositionSeconds()
+            if (realPos > 0.0 || playlist.isNotEmpty()) {
+                elapsedSeconds = realPos
+                progress = ((realPos % 240.0) / 240.0).toFloat().coerceIn(0f, 1f)
+            } else if (progress < 1f) {
                 progress = (progress + 0.002f).coerceAtMost(1f)
+                elapsedSeconds = progress * 240.0
             } else if (playlist.isNotEmpty()) {
                 when (repeatMode) {
-                    2 -> progress = 0f
+                    2 -> {
+                        progress = 0f
+                        elapsedSeconds = 0.0
+                    }
                     1 -> playIndex((currentIndex + 1) % playlist.size)
                     else -> {
                         if (currentIndex < playlist.lastIndex) {
                             playIndex(currentIndex + 1)
                         } else {
-                            isPlaying = false
+                            setPlaybackPlaying(false)
                         }
                     }
                 }
-            } else {
-                progress = 0f
             }
         }
     }
@@ -174,8 +196,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun skipPrevious() {
         if (playlist.isEmpty()) return
-        if (progress > 0.08f) {
+        if (elapsedSeconds > 3.0 || progress > 0.08f) {
             progress = 0f
+            elapsedSeconds = 0.0
         } else {
             val prevIndex = if (currentIndex > 0) currentIndex - 1 else playlist.lastIndex
             playIndex(prevIndex)
@@ -271,8 +294,12 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         isShuffle = isShuffle,
                         repeatMode = repeatMode,
                         progress = progress,
-                        onProgressChange = { progress = it },
-                        onTogglePlay = { isPlaying = !isPlaying },
+                        elapsedSeconds = elapsedSeconds,
+                        onProgressChange = { newProg ->
+                            progress = newProg
+                            elapsedSeconds = newProg * 240.0
+                        },
+                        onTogglePlay = { setPlaybackPlaying(!isPlaying) },
                         onSkipNext = { skipNext() },
                         onSkipPrevious = { skipPrevious() },
                         onToggleShuffle = { isShuffle = !isShuffle },
@@ -291,7 +318,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onOpenDrawer = { isDrawerOpen = true },
                         onSelectTrack = { idx -> playIndex(idx) },
                         onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
-                        onTogglePlay = { isPlaying = !isPlaying },
+                        onTogglePlay = { setPlaybackPlaying(!isPlaying) },
                         onSkipNext = { skipNext() },
                         onExpand = { isNowPlayingExpanded = true }
                     )
@@ -410,7 +437,6 @@ private fun BlurLibraryDrawer(
     }
 }
 
-// Tres bolitas que saltan una enseguida de la otra SOLO UNA VEZ al presionarlas
 @Composable
 private fun ThreeDotsMenuButton(onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
@@ -480,6 +506,7 @@ private fun ExpandedNowPlayingScreen(
     isShuffle: Boolean,
     repeatMode: Int,
     progress: Float,
+    elapsedSeconds: Double,
     onProgressChange: (Float) -> Unit,
     onTogglePlay: () -> Unit,
     onSkipNext: () -> Unit,
@@ -509,7 +536,6 @@ private fun ExpandedNowPlayingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // En la pantalla de reproducción NO se muestran los tres puntos; solo bajar pestaña, indicador y carpeta
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -576,7 +602,7 @@ private fun ExpandedNowPlayingScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val totalSecs = (progress * 240).toInt()
+                val totalSecs = elapsedSeconds.toInt().coerceAtLeast(0)
                 Text(
                     text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
                     color = TextSecondary,
@@ -673,7 +699,6 @@ private fun CollapsedHomeWithPillPlayer(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Los tres puntos solo aparecen aquí cuando la pestaña de reproducción se deslizó hacia abajo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
