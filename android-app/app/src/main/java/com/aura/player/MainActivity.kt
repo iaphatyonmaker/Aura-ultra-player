@@ -25,7 +25,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -40,15 +39,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlin.math.cos
-import kotlin.math.sin
 
-// Paleta viva de alta energía (Aura Vivid Palette)
-private val BgDeep = Color(0xFF07080F)
-private val NeonCyan = Color(0xFF00F5D4)
-private val ElectricBlue = Color(0xFF3A86FF)
-private val VividViolet = Color(0xFF8338EC)
-private val HotMagenta = Color(0xFFFF006E)
+// Paleta Glassmorphism Oscuro Maduro (Obsidiana, Cristal Ahumado, Platino y Azul Pizarra)
+private val BgObsidian = Color(0xFF07090D)
+private val AmbientSlateBlue = Color(0xFF2B4C7E)
+private val AmbientWarmSilver = Color(0xFF4A5568)
+private val GlassFillTop = Color(0xFFFFFFFF).copy(alpha = 0.09f)
+private val GlassFillBottom = Color(0xFFFFFFFF).copy(alpha = 0.03f)
+private val GlassStrokeTop = Color(0xFFFFFFFF).copy(alpha = 0.22f)
+private val GlassStrokeBottom = Color(0xFFFFFFFF).copy(alpha = 0.05f)
+private val PlatinumAccent = Color(0xFFDCE6F2)
+private val SoftIceAccent = Color(0xFF93C5FD)
+private val TextPrimary = Color(0xFFF8FAFC)
+private val TextSecondary = Color(0xFF94A3B8)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,7 +61,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                AuraVividPlayerScreen(
+                AuraGlassPlayerScreen(
                     coreReady = coreReady,
                     precisionBits = precisionBits
                 )
@@ -68,11 +71,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
+fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) } // 0: Off, 1: All, 2: One
-    var progress by remember { mutableFloatStateOf(0.22f) }
+    var progress by remember { mutableFloatStateOf(0.24f) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
 
@@ -89,9 +92,9 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
 
     LaunchedEffect(isPlaying, playlist.size, repeatMode) {
         while (isPlaying) {
-            delay(120L)
+            delay(150L)
             if (progress < 1f) {
-                progress = (progress + 0.0025f).coerceAtMost(1f)
+                progress = (progress + 0.002f).coerceAtMost(1f)
             } else if (playlist.isNotEmpty()) {
                 when (repeatMode) {
                     2 -> progress = 0f
@@ -140,63 +143,57 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
         playlist.getOrNull(currentIndex)
             ?.lastPathSegment
             ?.substringAfterLast('/')
-            ?: "Aura Ultra • Listo para Hi-Res"
+            ?: "Aura Ultra • Hi-Res Audio"
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "auraAmbient")
-    val orbitAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
+    // Respiración difuminada muy suave y madura en el fondo
+    val ambientTransition = rememberInfiniteTransition(label = "glassAmbient")
+    val drift by ambientTransition.animateFloat(
+        initialValue = -0.06f,
+        targetValue = 0.06f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
+            animation = tween(durationMillis = 9000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
         ),
-        label = "orbitAngle"
+        label = "ambientDrift"
     )
-    val glowIntensity by animateFloatAsState(
-        targetValue = if (isPlaying) 0.42f else 0.18f,
-        animationSpec = tween(durationMillis = 700),
-        label = "glowIntensity"
+    val ambientAlpha by animateFloatAsState(
+        targetValue = if (isPlaying) 0.34f else 0.18f,
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        label = "ambientAlpha"
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDeep)
+            .background(BgObsidian)
     ) {
+        // Capa atmosférica difuminada (Blur ambiental sutil y elegante)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val rad = Math.toRadians(orbitAngle.toDouble())
-            val offsetX = (cos(rad) * size.width * 0.16f).toFloat()
-            val offsetY = (sin(rad) * size.height * 0.10f).toFloat()
-
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(VividViolet.copy(alpha = glowIntensity), Color.Transparent),
-                    center = Offset(size.width * 0.25f + offsetX, size.height * 0.22f + offsetY),
-                    radius = size.width * 0.85f
+                    colors = listOf(
+                        AmbientSlateBlue.copy(alpha = ambientAlpha),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * (0.35f + drift), size.height * 0.28f),
+                    radius = size.width * 0.95f
                 ),
-                radius = size.width * 0.85f,
-                center = Offset(size.width * 0.25f + offsetX, size.height * 0.22f + offsetY)
+                radius = size.width * 0.95f,
+                center = Offset(size.width * (0.35f + drift), size.height * 0.28f)
             )
 
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(NeonCyan.copy(alpha = glowIntensity * 0.85f), Color.Transparent),
-                    center = Offset(size.width * 0.80f - offsetX, size.height * 0.45f - offsetY),
-                    radius = size.width * 0.78f
+                    colors = listOf(
+                        AmbientWarmSilver.copy(alpha = ambientAlpha * 0.65f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * (0.68f - drift), size.height * 0.72f),
+                    radius = size.width * 0.90f
                 ),
-                radius = size.width * 0.78f,
-                center = Offset(size.width * 0.80f - offsetX, size.height * 0.45f - offsetY)
-            )
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(HotMagenta.copy(alpha = glowIntensity * 0.65f), Color.Transparent),
-                    center = Offset(size.width * 0.50f, size.height * 0.88f),
-                    radius = size.width * 0.80f
-                ),
-                radius = size.width * 0.80f,
-                center = Offset(size.width * 0.50f, size.height * 0.88f)
+                radius = size.width * 0.90f,
+                center = Offset(size.width * (0.68f - drift), size.height * 0.72f)
             )
         }
 
@@ -205,21 +202,22 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 18.dp),
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // Barra superior translúcida
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = Color(0xFF121626).copy(alpha = 0.85f),
+                    color = Color.White.copy(alpha = 0.05f),
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(
                         width = 1.dp,
-                        brush = Brush.horizontalGradient(listOf(NeonCyan, VividViolet))
+                        brush = Brush.verticalGradient(listOf(GlassStrokeTop, GlassStrokeBottom))
                     )
                 ) {
                     Row(
@@ -228,63 +226,65 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (coreReady) NeonCyan else HotMagenta)
+                                .background(if (coreReady) SoftIceAccent else TextSecondary)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (coreReady) "DSP ${precisionBits}-BIT • ULTRA" else "DSP OFFLINE",
-                            color = Color.White,
+                            text = if (coreReady) "DIRECT ${precisionBits}-BIT" else "STANDBY",
+                            color = PlatinumAccent,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 1.2.sp
                         )
                     }
                 }
 
-                VividUtilityButton(
+                GlassIconButton(
                     icon = Icons.Rounded.FolderOpen,
-                    contentDescription = "Seleccionar canciones",
+                    contentDescription = "Cargar audio",
                     active = playlist.isNotEmpty(),
-                    accentColor = NeonCyan,
+                    size = 44.dp,
+                    iconSize = 20.dp,
                     onClick = { filePicker.launch(arrayOf("audio/*")) }
                 )
             }
 
-            VividAlbumArtDisc(isPlaying = isPlaying)
+            // Tarjeta de carátula tipo cristal ahumado con halo difuminado
+            GlassArtworkCard(isPlaying = isPlaying)
 
+            // Información de pista con tipografía limpia y aireada
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                VividEqualizerBars(isPlaying = isPlaying)
-                Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = currentTrackName,
-                    color = Color.White,
+                    color = TextPrimary,
                     fontSize = 21.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (playlist.isEmpty()) "Toca el botón de carpeta para cargar música"
-                    else "Pista ${currentIndex + 1} de ${playlist.size} • Motor Rust HQ-64",
-                    color = Color(0xFFB8C4DC),
+                    text = if (playlist.isEmpty()) "Selecciona tus archivos FLAC o Hi-Res"
+                    else "Pista ${currentIndex + 1} de ${playlist.size}  •  64-Bit Floating Point",
+                    color = TextSecondary,
                     fontSize = 13.sp
                 )
             }
 
+            // Barra de progreso minimalista y translúcida
             Column(modifier = Modifier.fillMaxWidth()) {
                 Slider(
                     value = progress,
                     onValueChange = { progress = it },
                     colors = SliderDefaults.colors(
-                        thumbColor = NeonCyan,
-                        activeTrackColor = NeonCyan,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+                        thumbColor = TextPrimary,
+                        activeTrackColor = PlatinumAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.12f)
                     )
                 )
                 Row(
@@ -292,71 +292,69 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val totalSecs = (progress * 240).toInt()
-                    val mins = totalSecs / 60
-                    val secs = totalSecs % 60
                     Text(
-                        text = "%02d:%02d".format(mins, secs),
-                        color = Color(0xFFB8C4DC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
+                        color = TextSecondary,
+                        fontSize = 12.sp
                     )
                     Text(
-                        text = "LOSSLESS • 64-BIT FLOAT",
-                        color = NeonCyan,
+                        text = "LOSSLESS",
+                        color = TextSecondary.copy(alpha = 0.8f),
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 1.4.sp
                     )
                     Text(
                         text = "04:00",
-                        color = Color(0xFFB8C4DC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        color = TextSecondary,
+                        fontSize = 12.sp
                     )
                 }
             }
 
+            // Controles de transporte en cristal ahumado
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                VividUtilityButton(
+                GlassIconButton(
                     icon = Icons.Rounded.Shuffle,
                     contentDescription = "Aleatorio",
                     active = isShuffle,
-                    accentColor = HotMagenta,
+                    size = 44.dp,
+                    iconSize = 20.dp,
                     onClick = { isShuffle = !isShuffle }
                 )
 
-                VividTransportButton(
+                GlassTransportButton(
                     icon = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Pista anterior",
+                    contentDescription = "Anterior",
                     size = 60.dp,
-                    iconSize = 34.dp,
+                    iconSize = 30.dp,
                     onClick = { skipPrevious() }
                 )
 
-                VividPlayButton(
+                GlassPlayButton(
                     isPlaying = isPlaying,
                     onClick = { isPlaying = !isPlaying }
                 )
 
-                VividTransportButton(
+                GlassTransportButton(
                     icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Siguiente pista",
+                    contentDescription = "Siguiente",
                     size = 60.dp,
-                    iconSize = 34.dp,
+                    iconSize = 30.dp,
                     onClick = { skipNext() }
                 )
 
-                VividUtilityButton(
+                GlassIconButton(
                     icon = if (repeatMode == 2) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     contentDescription = "Repetir",
                     active = repeatMode > 0,
-                    accentColor = NeonCyan,
+                    size = 44.dp,
+                    iconSize = 20.dp,
                     onClick = { repeatMode = (repeatMode + 1) % 3 }
                 )
             }
@@ -365,152 +363,68 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
 }
 
 @Composable
-private fun VividAlbumArtDisc(isPlaying: Boolean) {
-    var currentRotation by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(isPlaying) {
-        while (isPlaying) {
-            delay(16L)
-            currentRotation = (currentRotation + 0.55f) % 360f
-        }
-    }
-
-    val discScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.03f else 0.96f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "discScale"
+private fun GlassArtworkCard(isPlaying: Boolean) {
+    val cardScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.02f else 0.98f,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "glassCardScale"
     )
 
     Box(
         modifier = Modifier
-            .size(264.dp)
-            .scale(discScale)
+            .size(272.dp)
+            .scale(cardScale)
             .shadow(
                 elevation = if (isPlaying) 28.dp else 14.dp,
-                shape = CircleShape,
-                ambientColor = VividViolet,
-                spotColor = NeonCyan
+                shape = RoundedCornerShape(28.dp),
+                ambientColor = AmbientSlateBlue.copy(alpha = 0.45f),
+                spotColor = Color.Black
             )
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(28.dp))
             .background(
-                Brush.sweepGradient(
+                Brush.linearGradient(
                     colors = listOf(
-                        NeonCyan,
-                        ElectricBlue,
-                        VividViolet,
-                        HotMagenta,
-                        NeonCyan
+                        Color.White.copy(alpha = 0.10f),
+                        Color.White.copy(alpha = 0.03f)
                     )
                 )
             )
-            .padding(3.dp)
-            .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF1F263B), Color(0xFF0B0E17))
-                )
-            )
-            .rotate(currentRotation),
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(GlassStrokeTop, GlassStrokeBottom)
+                ),
+                shape = RoundedCornerShape(28.dp)
+            ),
         contentAlignment = Alignment.Center
     ) {
+        // Reflejo interno suave
         Box(
             modifier = Modifier
-                .size(205.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
-        )
-        Box(
-            modifier = Modifier
-                .size(150.dp)
-                .border(1.dp, NeonCyan.copy(alpha = 0.16f), CircleShape)
-        )
-        Box(
-            modifier = Modifier
-                .size(86.dp)
+                .size(160.dp)
                 .clip(CircleShape)
                 .background(
-                    Brush.linearGradient(
-                        colors = listOf(VividViolet, HotMagenta)
+                    Brush.radialGradient(
+                        colors = listOf(
+                            SoftIceAccent.copy(alpha = if (isPlaying) 0.14f else 0.06f),
+                            Color.Transparent
+                        )
                     )
-                )
-                .border(2.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.GraphicEq,
+                imageVector = Icons.Rounded.Album,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(38.dp)
+                tint = PlatinumAccent.copy(alpha = if (isPlaying) 0.85f else 0.45f),
+                modifier = Modifier.size(88.dp)
             )
         }
     }
 }
 
 @Composable
-private fun VividEqualizerBars(isPlaying: Boolean) {
-    val transition = rememberInfiniteTransition(label = "eqBars")
-    val multipliers = listOf(
-        transition.animateFloat(
-            initialValue = 0.25f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bar1"
-        ),
-        transition.animateFloat(
-            initialValue = 0.85f,
-            targetValue = 0.20f,
-            animationSpec = infiniteRepeatable(tween(340, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bar2"
-        ),
-        transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(290, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bar3"
-        ),
-        transition.animateFloat(
-            initialValue = 0.90f,
-            targetValue = 0.30f,
-            animationSpec = infiniteRepeatable(tween(390, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bar4"
-        ),
-        transition.animateFloat(
-            initialValue = 0.20f,
-            targetValue = 0.80f,
-            animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "bar5"
-        )
-    )
-
-    Row(
-        modifier = Modifier.height(26.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        multipliers.forEach { anim ->
-            val targetHeight = if (isPlaying) (26f * anim.value).dp else 5.dp
-            val smoothHeight by animateDpAsState(
-                targetValue = targetHeight,
-                animationSpec = tween(140),
-                label = "barHeight"
-            )
-            Box(
-                modifier = Modifier
-                    .width(5.dp)
-                    .height(smoothHeight)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        Brush.verticalGradient(listOf(NeonCyan, HotMagenta))
-                    )
-            )
-        }
-    }
-}
-
-@Composable
-private fun VividPlayButton(
+private fun GlassPlayButton(
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
@@ -519,42 +433,40 @@ private fun VividPlayButton(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "playScale"
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+        label = "glassPlayScale"
     )
 
     Box(
         modifier = Modifier
-            .size(84.dp)
+            .size(78.dp)
             .scale(scale)
             .shadow(
-                elevation = if (isPlaying) 26.dp else 16.dp,
+                elevation = if (isPlaying) 22.dp else 12.dp,
                 shape = CircleShape,
-                ambientColor = HotMagenta,
-                spotColor = NeonCyan
+                ambientColor = SoftIceAccent.copy(alpha = 0.35f),
+                spotColor = Color.Black
             )
             .clip(CircleShape)
             .background(
-                Brush.linearGradient(
-                    colors = listOf(NeonCyan, ElectricBlue, VividViolet, HotMagenta)
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFFF8FAFC),
+                        Color(0xFFCBD5E1)
+                    )
                 )
             )
             .border(
-                width = 2.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.80f), Color.Transparent)
-                ),
+                width = 1.dp,
+                color = Color.White.copy(alpha = 0.75f),
                 shape = CircleShape
             )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null
             ) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
         contentAlignment = Alignment.Center
@@ -562,14 +474,14 @@ private fun VividPlayButton(
         Icon(
             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-            tint = Color.White,
-            modifier = Modifier.size(44.dp)
+            tint = BgObsidian,
+            modifier = Modifier.size(38.dp)
         )
     }
 }
 
 @Composable
-private fun VividTransportButton(
+private fun GlassTransportButton(
     icon: ImageVector,
     contentDescription: String,
     size: Dp,
@@ -581,36 +493,93 @@ private fun VividTransportButton(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.88f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessHigh
-        ),
-        label = "transportScale"
+        targetValue = if (isPressed) 0.93f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "glassTransportScale"
     )
 
     Box(
         modifier = Modifier
             .size(size)
             .scale(scale)
-            .shadow(
-                elevation = 12.dp,
-                shape = CircleShape,
-                ambientColor = VividViolet.copy(alpha = 0.45f),
-                spotColor = Color.Black
-            )
             .clip(CircleShape)
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF283149), Color(0xFF131724))
+                    colors = listOf(
+                        if (isPressed) Color.White.copy(alpha = 0.14f) else GlassFillTop,
+                        GlassFillBottom
+                    )
                 )
             )
             .border(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(GlassStrokeTop, GlassStrokeBottom)
+                ),
+                shape = CircleShape
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isPressed) SoftIceAccent else TextPrimary,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+private fun GlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    size: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.92f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "glassIconScale"
+    )
+
+    val tint by animateColorAsState(
+        targetValue = if (active) SoftIceAccent else TextSecondary,
+        animationSpec = tween(durationMillis = 180),
+        label = "glassIconTint"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
                     colors = listOf(
-                        NeonCyan.copy(alpha = 0.55f),
-                        VividViolet.copy(alpha = 0.45f)
+                        if (active) SoftIceAccent.copy(alpha = 0.16f) else GlassFillTop,
+                        GlassFillBottom
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        if (active) SoftIceAccent.copy(alpha = 0.45f) else GlassStrokeTop,
+                        GlassStrokeBottom
                     )
                 ),
                 shape = CircleShape
@@ -627,64 +596,8 @@ private fun VividTransportButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (isPressed) NeonCyan else Color.White,
+            tint = tint,
             modifier = Modifier.size(iconSize)
-        )
-    }
-}
-
-@Composable
-private fun VividUtilityButton(
-    icon: ImageVector,
-    contentDescription: String,
-    active: Boolean,
-    accentColor: Color,
-    onClick: () -> Unit
-) {
-    val haptics = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.86f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessHigh),
-        label = "utilityScale"
-    )
-
-    val tintColor by animateColorAsState(
-        targetValue = if (active) accentColor else Color(0xFF9AA6BC),
-        label = "utilityTint"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(46.dp)
-            .scale(scale)
-            .clip(CircleShape)
-            .background(
-                if (active) accentColor.copy(alpha = 0.18f)
-                else Color(0xFF151A28)
-            )
-            .border(
-                width = 1.2.dp,
-                color = if (active) accentColor.copy(alpha = 0.75f)
-                else Color.White.copy(alpha = 0.12f),
-                shape = CircleShape
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tintColor,
-            modifier = Modifier.size(22.dp)
         )
     }
 }
