@@ -54,7 +54,7 @@ impl AuraEngine {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_aura_player_AudioBridge_nativeInit(
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
@@ -66,7 +66,7 @@ pub extern "system" fn Java_com_aura_player_AudioBridge_nativeInit(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_aura_player_AudioBridge_nativeGetPrecisionBits(
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPrecisionBits(
     _env: JNIEnv,
     _class: JClass,
 ) -> jint {
@@ -74,7 +74,7 @@ pub extern "system" fn Java_com_aura_player_AudioBridge_nativeGetPrecisionBits(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_aura_player_AudioBridge_nativeTestDspGain(
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeTestDspGain(
     _env: JNIEnv,
     _class: JClass,
     sample: jdouble,
