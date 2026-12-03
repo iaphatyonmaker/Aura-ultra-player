@@ -1,34 +1,54 @@
-name: Build Aura Audio Core (ARM64)
+name: Compilación de Aura Audio Core y APK (ARM64)
 
 on:
   push:
-    branches: [ "main", "principal" ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  build-rust-core:
-    name: Compilar Núcleo Rust HQ-64 (aarch64)
+  build-apk:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Descargar código fuente
+      - name: Descargar código
         uses: actions/checkout@v4
 
-      - name: Instalar Rust y target ARM64
+      - name: Instalar Rust y target ARM64 Android
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
-      - name: Instalar cargo-ndk
-        run: cargo install cargo-ndk
+      - name: Configurar Android SDK y NDK
+        uses: android-actions/setup-android@v3
 
-      - name: Compilar libaura_audio_core.so (Release ARM64)
-        working-directory: audio-core
+      - name: Instalar NDK r26d y cargo-ndk
         run: |
-          cargo ndk -t arm64-v8a --platform 26 -o ./jniLibs build --release
+          sdkmanager --install "ndk;26.3.11579264"
+          cargo install cargo-ndk
 
-      - name: Subir librería compilada (.so)
+      - name: Compilar núcleo Rust e inyectar en jniLibs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: |
+          mkdir -p android-app/app/src/main/jniLibs
+          cd audio-core
+          cargo ndk -t arm64-v8a -o ../android-app/app/src/main/jniLibs build --release
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Compilar APK Debug
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: |
+          cd android-app
+          gradle assembleDebug
+
+      - name: Subir APK instalable
         uses: actions/upload-artifact@v4
         with:
-          name: aura-audio-core-arm64
-          path: audio-core/jniLibs/arm64-v8a/libaura_audio_core.so
+          name: Aura-Ultra-Player-arm64
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
