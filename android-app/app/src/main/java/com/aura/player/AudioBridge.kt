@@ -14,4 +14,6 @@ object AudioBridge {
     external fun nativeSetGain(gain: Double)
     external fun nativeGetSampleRate(): Int
     external fun nativeGetPositionSeconds(): Double
+    external fun nativeGetDurationSeconds(): Double
+    external fun nativeSeekToSeconds(seconds: Double)
 }
