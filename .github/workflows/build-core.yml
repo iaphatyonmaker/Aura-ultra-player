@@ -24,8 +24,6 @@ jobs:
 
       - name: Compilar libaura_audio_core.so (Release ARM64)
         working-directory: audio-core
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_ROOT }}
         run: |
           cargo ndk -t arm64-v8a --platform 26 -o ./jniLibs build --release
 
