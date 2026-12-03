@@ -87,7 +87,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    // Simulación fluida de avance de pista mientras llega el motor Oboe/Symphonia
     LaunchedEffect(isPlaying, playlist.size, repeatMode) {
         while (isPlaying) {
             delay(120L)
@@ -144,7 +143,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             ?: "Aura Ultra • Listo para Hi-Res"
     }
 
-    // Animación orbital para los halos vivos del fondo
     val infiniteTransition = rememberInfiniteTransition(label = "auraAmbient")
     val orbitAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -166,7 +164,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             .fillMaxSize()
             .background(BgDeep)
     ) {
-        // Capa 1: Fondo vivo con halos de luz reactivos
         Canvas(modifier = Modifier.fillMaxSize()) {
             val rad = Math.toRadians(orbitAngle.toDouble())
             val offsetX = (cos(rad) * size.width * 0.16f).toFloat()
@@ -203,7 +200,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             )
         }
 
-        // Capa 2: Interfaz principal Now Playing
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -213,7 +209,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Barra superior: insignia DSP 64-Bit + botón abrir carpeta
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -257,10 +252,8 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                 )
             }
 
-            // Carátula / Disco giratorio animado con aro luminoso
             VividAlbumArtDisc(isPlaying = isPlaying)
 
-            // Información de pista + mini visualizador de 5 barras vivas
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -284,7 +277,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                 )
             }
 
-            // Barra de progreso con colores vivos
             Column(modifier = Modifier.fillMaxWidth()) {
                 Slider(
                     value = progress,
@@ -324,7 +316,6 @@ fun AuraVividPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                 }
             }
 
-            // Fila de controles de transporte completos
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -425,7 +416,6 @@ private fun VividAlbumArtDisc(isPlaying: Boolean) {
             .rotate(currentRotation),
         contentAlignment = Alignment.Center
     ) {
-        // Surcos concéntricos estilo vinilo Hi-Fi
         Box(
             modifier = Modifier
                 .size(205.dp)
@@ -436,7 +426,6 @@ private fun VividAlbumArtDisc(isPlaying: Boolean) {
                 .size(150.dp)
                 .border(1.dp, NeonCyan.copy(alpha = 0.16f), CircleShape)
         )
-        // Núcleo central luminoso
         Box(
             modifier = Modifier
                 .size(86.dp)
