@@ -65,7 +65,6 @@ import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Paleta oscura madura y cristal difuminado
 private val BgDark = Color(0xFF0A0B0E)
 private val DrawerGlassBg = Color(0xFF141720).copy(alpha = 0.88f)
 private val PillGlassStart = Color(0xFF232734).copy(alpha = 0.92f)
@@ -115,6 +114,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var repeatMode by remember { mutableIntStateOf(0) }
     var progress by remember { mutableFloatStateOf(0f) }
     var elapsedSeconds by remember { mutableDoubleStateOf(0.0) }
+    var durationSeconds by remember { mutableDoubleStateOf(0.0) }
+    var isUserScrubbing by remember { mutableStateOf(false) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var isNowPlayingExpanded by remember { mutableStateOf(true) }
@@ -138,8 +139,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         elapsedSeconds = 0.0
         val loaded = loadTrackInRust(context, playlist[idx])
         if (loaded) {
+            durationSeconds = AudioBridge.nativeGetDurationSeconds()
             setPlaybackPlaying(true)
         } else {
+            durationSeconds = 0.0
             setPlaybackPlaying(false)
         }
     }
@@ -153,31 +156,39 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    LaunchedEffect(isPlaying, playlist.size, repeatMode) {
+    LaunchedEffect(isPlaying, playlist.size, repeatMode, isUserScrubbing) {
         while (isPlaying) {
             delay(150L)
+            if (isUserScrubbing) continue
+
             val realPos = AudioBridge.nativeGetPositionSeconds()
-            if (realPos > 0.0 || playlist.isNotEmpty()) {
-                elapsedSeconds = realPos
-                progress = ((realPos % 240.0) / 240.0).toFloat().coerceIn(0f, 1f)
-            } else if (progress < 1f) {
-                progress = (progress + 0.002f).coerceAtMost(1f)
-                elapsedSeconds = progress * 240.0
-            } else if (playlist.isNotEmpty()) {
-                when (repeatMode) {
-                    2 -> {
-                        progress = 0f
-                        elapsedSeconds = 0.0
-                    }
-                    1 -> playIndex((currentIndex + 1) % playlist.size)
-                    else -> {
-                        if (currentIndex < playlist.lastIndex) {
-                            playIndex(currentIndex + 1)
-                        } else {
-                            setPlaybackPlaying(false)
+            val realDur = AudioBridge.nativeGetDurationSeconds()
+            if (realDur > 0.0) {
+                durationSeconds = realDur
+            }
+
+            elapsedSeconds = realPos
+            if (durationSeconds > 0.0) {
+                progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
+                if (realPos >= durationSeconds - 0.15 && playlist.isNotEmpty()) {
+                    when (repeatMode) {
+                        2 -> {
+                            AudioBridge.nativeSeekToSeconds(0.0)
+                            elapsedSeconds = 0.0
+                            progress = 0f
+                        }
+                        1 -> playIndex((currentIndex + 1) % playlist.size)
+                        else -> {
+                            if (currentIndex < playlist.lastIndex) {
+                                playIndex(currentIndex + 1)
+                            } else {
+                                setPlaybackPlaying(false)
+                            }
                         }
                     }
                 }
+            } else {
+                progress = ((realPos % 240.0) / 240.0).toFloat().coerceIn(0f, 1f)
             }
         }
     }
@@ -196,7 +207,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun skipPrevious() {
         if (playlist.isEmpty()) return
-        if (elapsedSeconds > 3.0 || progress > 0.08f) {
+        if (elapsedSeconds > 3.0) {
+            AudioBridge.nativeSeekToSeconds(0.0)
             progress = 0f
             elapsedSeconds = 0.0
         } else {
@@ -295,9 +307,18 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         repeatMode = repeatMode,
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
+                        durationSeconds = durationSeconds,
+                        onScrubbingChange = { scrubbing -> isUserScrubbing = scrubbing },
                         onProgressChange = { newProg ->
                             progress = newProg
-                            elapsedSeconds = newProg * 240.0
+                            val effectiveDuration = if (durationSeconds > 0.0) durationSeconds else 240.0
+                            elapsedSeconds = newProg * effectiveDuration
+                        },
+                        onSeekCommit = { finalProg ->
+                            val effectiveDuration = if (durationSeconds > 0.0) durationSeconds else 240.0
+                            val targetSec = finalProg * effectiveDuration
+                            elapsedSeconds = targetSec
+                            AudioBridge.nativeSeekToSeconds(targetSec)
                         },
                         onTogglePlay = { setPlaybackPlaying(!isPlaying) },
                         onSkipNext = { skipNext() },
@@ -507,7 +528,10 @@ private fun ExpandedNowPlayingScreen(
     repeatMode: Int,
     progress: Float,
     elapsedSeconds: Double,
+    durationSeconds: Double,
+    onScrubbingChange: (Boolean) -> Unit,
     onProgressChange: (Float) -> Unit,
+    onSeekCommit: (Float) -> Unit,
     onTogglePlay: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -595,7 +619,9 @@ private fun ExpandedNowPlayingScreen(
         Column(modifier = Modifier.fillMaxWidth()) {
             ThinPrecisionScrubber(
                 progress = progress,
-                onProgressChange = onProgressChange
+                onScrubbingChange = onScrubbingChange,
+                onProgressChange = onProgressChange,
+                onSeekCommit = onSeekCommit
             )
             Spacer(modifier = Modifier.height(6.dp))
             Row(
@@ -603,6 +629,7 @@ private fun ExpandedNowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 val totalSecs = elapsedSeconds.toInt().coerceAtLeast(0)
+                val durSecs = if (durationSeconds > 0.0) durationSeconds.toInt() else 0
                 Text(
                     text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
                     color = TextSecondary,
@@ -615,7 +642,7 @@ private fun ExpandedNowPlayingScreen(
                     letterSpacing = 1.4.sp
                 )
                 Text(
-                    text = "04:00",
+                    text = if (durSecs > 0) "%02d:%02d".format(durSecs / 60, durSecs % 60) else "--:--",
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
@@ -1108,9 +1135,14 @@ private fun CleanTouchBox(
 @Composable
 private fun ThinPrecisionScrubber(
     progress: Float,
-    onProgressChange: (Float) -> Unit
+    onScrubbingChange: (Boolean) -> Unit,
+    onProgressChange: (Float) -> Unit,
+    onSeekCommit: (Float) -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
+    var latestProgress by remember { mutableFloatStateOf(progress) }
+    latestProgress = progress
+
     val trackHeight by animateDpAsState(
         targetValue = if (isDragging) 5.dp else 3.dp,
         animationSpec = tween(durationMillis = 140),
@@ -1130,16 +1162,28 @@ private fun ThinPrecisionScrubber(
                 detectTapGestures { offset ->
                     val newProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
                     onProgressChange(newProgress)
+                    onSeekCommit(newProgress)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
-                    onDragStart = { isDragging = true },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false },
+                    onDragStart = {
+                        isDragging = true
+                        onScrubbingChange(true)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        onScrubbingChange(false)
+                        onSeekCommit(latestProgress)
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onScrubbingChange(false)
+                    },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val newProgress = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        latestProgress = newProgress
                         onProgressChange(newProgress)
                     }
                 )
