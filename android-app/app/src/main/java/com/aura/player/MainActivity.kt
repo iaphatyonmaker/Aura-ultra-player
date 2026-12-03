@@ -1,5 +1,6 @@
 package com.aura.ultraplayer
 
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -53,12 +54,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -88,6 +91,7 @@ private enum class LibrarySection(val title: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         val coreReady = AudioBridge.nativeInit()
         val precisionBits = if (coreReady) AudioBridge.nativeGetPrecisionBits() else 0
 
@@ -104,6 +108,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
+    val context = LocalContext.current
+
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) }
@@ -114,14 +120,20 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
 
+    fun playIndex(idx: Int) {
+        if (playlist.isEmpty() || idx !in playlist.indices) return
+        currentIndex = idx
+        progress = 0f
+        val loaded = loadTrackInRust(context, playlist[idx])
+        isPlaying = loaded
+    }
+
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             playlist = uris
-            currentIndex = 0
-            progress = 0f
-            isPlaying = true
+            playIndex(0)
         }
     }
 
@@ -133,14 +145,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             } else if (playlist.isNotEmpty()) {
                 when (repeatMode) {
                     2 -> progress = 0f
-                    1 -> {
-                        currentIndex = (currentIndex + 1) % playlist.size
-                        progress = 0f
-                    }
+                    1 -> playIndex((currentIndex + 1) % playlist.size)
                     else -> {
                         if (currentIndex < playlist.lastIndex) {
-                            currentIndex += 1
-                            progress = 0f
+                            playIndex(currentIndex + 1)
                         } else {
                             isPlaying = false
                         }
@@ -154,14 +162,14 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun skipNext() {
         if (playlist.isEmpty()) return
-        currentIndex = if (isShuffle && playlist.size > 1) {
+        val nextIndex = if (isShuffle && playlist.size > 1) {
             var next = playlist.indices.random()
             if (next == currentIndex) next = (currentIndex + 1) % playlist.size
             next
         } else {
             (currentIndex + 1) % playlist.size
         }
-        progress = 0f
+        playIndex(nextIndex)
     }
 
     fun skipPrevious() {
@@ -169,8 +177,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         if (progress > 0.08f) {
             progress = 0f
         } else {
-            currentIndex = if (currentIndex > 0) currentIndex - 1 else playlist.lastIndex
-            progress = 0f
+            val prevIndex = if (currentIndex > 0) currentIndex - 1 else playlist.lastIndex
+            playIndex(prevIndex)
         }
     }
 
@@ -199,6 +207,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         ),
         label = "drift"
     )
+
     val blurAlpha by animateFloatAsState(
         targetValue = if (isPlaying) 0.28f else 0.14f,
         animationSpec = tween(durationMillis = 800),
@@ -280,11 +289,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         currentSubtitle = currentSubtitle,
                         isPlaying = isPlaying,
                         onOpenDrawer = { isDrawerOpen = true },
-                        onSelectTrack = { idx ->
-                            currentIndex = idx
-                            progress = 0f
-                            isPlaying = true
-                        },
+                        onSelectTrack = { idx -> playIndex(idx) },
                         onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
                         onTogglePlay = { isPlaying = !isPlaying },
                         onSkipNext = { skipNext() },
@@ -379,8 +384,7 @@ private fun BlurLibraryDrawer(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (isSelected) Color.White.copy(alpha = 0.12f)
-                        else Color.Transparent
+                        if (isSelected) Color.White.copy(alpha = 0.12f) else Color.Transparent
                     )
                     .clickable { onSelectSection(section) }
                     .padding(horizontal = 14.dp, vertical = 13.dp),
@@ -759,7 +763,6 @@ private fun CollapsedHomeWithPillPlayer(
                     itemsIndexed(playlist) { index, uri ->
                         val isCurrent = index == currentIndex
                         val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Pista ${index + 1}"
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -773,8 +776,7 @@ private fun CollapsedHomeWithPillPlayer(
                                     .size(50.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
-                                        if (isCurrent) Color.White.copy(alpha = 0.14f)
-                                        else Color.White.copy(alpha = 0.06f)
+                                        if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f)
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -785,9 +787,7 @@ private fun CollapsedHomeWithPillPlayer(
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
-
                             Spacer(modifier = Modifier.width(12.dp))
-
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = name,
@@ -804,7 +804,6 @@ private fun CollapsedHomeWithPillPlayer(
                                     fontSize = 12.sp
                                 )
                             }
-
                             Icon(
                                 imageVector = Icons.Outlined.MoreHoriz,
                                 contentDescription = "Opciones",
@@ -1059,7 +1058,6 @@ private fun CleanTouchBox(
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.86f else 1f,
         animationSpec = tween(durationMillis = 100, easing = FastOutSlowInEasing),
@@ -1088,7 +1086,6 @@ private fun ThinPrecisionScrubber(
     onProgressChange: (Float) -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
-
     val trackHeight by animateDpAsState(
         targetValue = if (isDragging) 5.dp else 3.dp,
         animationSpec = tween(durationMillis = 140),
@@ -1135,7 +1132,6 @@ private fun ThinPrecisionScrubber(
                 size = Size(size.width, h),
                 cornerRadius = CornerRadius(h / 2f, h / 2f)
             )
-
             if (activeWidth > 0f) {
                 drawRoundRect(
                     color = TextPrimary,
@@ -1144,7 +1140,6 @@ private fun ThinPrecisionScrubber(
                     cornerRadius = CornerRadius(h / 2f, h / 2f)
                 )
             }
-
             drawCircle(
                 color = TextPrimary,
                 radius = thumbRadius.toPx(),
@@ -1175,7 +1170,10 @@ private fun SmokedArtworkCard(isPlaying: Boolean) {
             .clip(RoundedCornerShape(26.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(CardGlassStart, CardGlassEnd)
+                    colors = listOf(
+                        CardGlassStart,
+                        CardGlassEnd
+                    )
                 )
             )
             .border(1.dp, SubtleBorder, RoundedCornerShape(26.dp)),
@@ -1188,4 +1186,27 @@ private fun SmokedArtworkCard(isPlaying: Boolean) {
             modifier = Modifier.size(92.dp)
         )
     }
+}
+
+private fun prepareAudioPathForRust(context: Context, uri: Uri): String? {
+    return try {
+        val ext = context.contentResolver.getType(uri)
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() && it != "octet-stream" }
+            ?: "audio"
+        val tempFile = File(context.cacheDir, "current_track.$ext")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            tempFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        } ?: return null
+        tempFile.absolutePath
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun loadTrackInRust(context: Context, uri: Uri): Boolean {
+    val path = prepareAudioPathForRust(context, uri) ?: return false
+    return AudioBridge.nativeLoadFile(path)
 }
