@@ -6,27 +6,37 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -34,6 +44,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -45,17 +59,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// Paleta Glassmorphism Oscuro Maduro (Obsidiana, Cristal Ahumado y Platino)
-private val BgObsidian = Color(0xFF06080C)
-private val AmbientMidnight = Color(0xFF1E3A5F)
-private val AmbientSlate = Color(0xFF334155)
-private val GlassSurfaceTop = Color(0xFFFFFFFF).copy(alpha = 0.08f)
-private val GlassSurfaceBottom = Color(0xFFFFFFFF).copy(alpha = 0.025f)
-private val GlassBorderTop = Color(0xFFFFFFFF).copy(alpha = 0.20f)
-private val GlassBorderBottom = Color(0xFFFFFFFF).copy(alpha = 0.04f)
-private val AccentIce = Color(0xFFBAE6FD)
-private val TextPrimary = Color(0xFFF8FAFC)
-private val TextMuted = Color(0xFF8896AB)
+// Paleta oscura elegante y madura inspirada en tu captura
+private val BgDark = Color(0xFF0A0B0E)
+private val PillGlassStart = Color(0xFF232734).copy(alpha = 0.92f)
+private val PillGlassEnd = Color(0xFF171922).copy(alpha = 0.95f)
+private val CardGlassStart = Color(0xFFFFFFFF).copy(alpha = 0.08f)
+private val CardGlassEnd = Color(0xFFFFFFFF).copy(alpha = 0.025f)
+private val SubtleBorder = Color(0xFFFFFFFF).copy(alpha = 0.12f)
+private val TextPrimary = Color(0xFFF5F7FA)
+private val TextSecondary = Color(0xFF9AA1AE)
+private val SoftAccent = Color(0xFFD6E4F5)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +78,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                AuraRefinedPlayerScreen(
+                AuraSwayInspiredApp(
                     coreReady = coreReady,
                     precisionBits = precisionBits
                 )
@@ -75,13 +88,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AuraRefinedPlayerScreen(coreReady: Boolean, precisionBits: Int) {
+fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) } // 0: Off, 1: All, 2: One
     var progress by remember { mutableFloatStateOf(0.28f) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
+    var isNowPlayingExpanded by remember { mutableStateOf(true) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Inicio, 1: Buscar, 2: Biblioteca
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -147,10 +162,19 @@ fun AuraRefinedPlayerScreen(coreReady: Boolean, precisionBits: Int) {
         playlist.getOrNull(currentIndex)
             ?.lastPathSegment
             ?.substringAfterLast('/')
-            ?: "Aura Ultra • Hi-Res Audio"
+            ?: "Sin pista activa"
     }
 
-    val ambientTransition = rememberInfiniteTransition(label = "refinedAmbient")
+    val currentSubtitle = remember(playlist, currentIndex, coreReady, precisionBits) {
+        if (playlist.isEmpty()) {
+            if (coreReady) "Motor ${precisionBits}-Bit Float • Lossless" else "Toca la carpeta para cargar música"
+        } else {
+            "Pista ${currentIndex + 1} de ${playlist.size} • ${precisionBits}-Bit DSP"
+        }
+    }
+
+    // Luz difuminada ambiental muy suave
+    val ambientTransition = rememberInfiniteTransition(label = "bgBlur")
     val drift by ambientTransition.animateFloat(
         initialValue = -0.05f,
         targetValue = 0.05f,
@@ -160,215 +184,89 @@ fun AuraRefinedPlayerScreen(coreReady: Boolean, precisionBits: Int) {
         ),
         label = "drift"
     )
-    val ambientAlpha by animateFloatAsState(
-        targetValue = if (isPlaying) 0.36f else 0.18f,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-        label = "ambientAlpha"
+    val blurAlpha by animateFloatAsState(
+        targetValue = if (isPlaying) 0.28f else 0.14f,
+        animationSpec = tween(durationMillis = 800),
+        label = "blurAlpha"
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgObsidian)
+            .background(BgDark)
     ) {
-        // Luz difuminada ambiental de fondo
+        // Fondo con difusión ambiental sutil
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(AmbientMidnight.copy(alpha = ambientAlpha), Color.Transparent),
-                    center = Offset(size.width * (0.30f + drift), size.height * 0.25f),
+                    colors = listOf(Color(0xFF283A5A).copy(alpha = blurAlpha), Color.Transparent),
+                    center = Offset(size.width * (0.35f + drift), size.height * 0.25f),
                     radius = size.width * 0.95f
                 ),
                 radius = size.width * 0.95f,
-                center = Offset(size.width * (0.30f + drift), size.height * 0.25f)
+                center = Offset(size.width * (0.35f + drift), size.height * 0.25f)
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(AmbientSlate.copy(alpha = ambientAlpha * 0.6f), Color.Transparent),
-                    center = Offset(size.width * (0.72f - drift), size.height * 0.78f),
+                    colors = listOf(Color(0xFF3A3248).copy(alpha = blurAlpha * 0.7f), Color.Transparent),
+                    center = Offset(size.width * (0.65f - drift), size.height * 0.78f),
                     radius = size.width * 0.90f
                 ),
                 radius = size.width * 0.90f,
-                center = Offset(size.width * (0.72f - drift), size.height * 0.78f)
+                center = Offset(size.width * (0.65f - drift), size.height * 0.78f)
             )
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Encabezado minimalista
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    color = Color.White.copy(alpha = 0.045f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(listOf(GlassBorderTop, GlassBorderBottom))
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (coreReady) AccentIce else TextMuted)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (coreReady) "DSP ${precisionBits}-BIT" else "STANDBY",
-                            color = TextPrimary.copy(alpha = 0.88f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 1.3.sp
-                        )
-                    }
+        AnimatedContent(
+            targetState = isNowPlayingExpanded,
+            transitionSpec = {
+                if (targetState) {
+                    (slideInVertically { it / 4 } + fadeIn(tween(260)))
+                        .togetherWith(fadeOut(tween(180)))
+                } else {
+                    fadeIn(tween(220))
+                        .togetherWith(slideOutVertically { it / 4 } + fadeOut(tween(220)))
                 }
-
-                ConsoleIconButton(
-                    icon = Icons.Rounded.FolderOpen,
-                    contentDescription = "Cargar audio",
-                    active = playlist.isNotEmpty(),
-                    size = 42.dp,
-                    iconSize = 20.dp,
-                    onClick = { filePicker.launch(arrayOf("audio/*")) }
-                )
-            }
-
-            // Carátula de vidrio ahumado
-            SmokedGlassArtwork(isPlaying = isPlaying)
-
-            // Título y subtítulo
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = currentTrackName,
-                    color = TextPrimary,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (playlist.isEmpty()) "Toca la carpeta para añadir música"
-                    else "Pista ${currentIndex + 1} de ${playlist.size}  •  64-Bit Float",
-                    color = TextMuted,
-                    fontSize = 13.sp
-                )
-            }
-
-            // Barra medidora personalizada ultrafina + tiempos
-            Column(modifier = Modifier.fillMaxWidth()) {
-                UltraPrecisionScrubber(
-                    progress = progress,
-                    onProgressChange = { progress = it }
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val totalSecs = (progress * 240).toInt()
-                    Text(
-                        text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "LOSSLESS PCM",
-                        color = AccentIce.copy(alpha = 0.72f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.5.sp
-                    )
-                    Text(
-                        text = "04:00",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-
-            // Consola de botones unificada en cápsula de cristal difuminado
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(32.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(GlassSurfaceTop, GlassSurfaceBottom)
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(GlassBorderTop, GlassBorderBottom)
-                        ),
-                        shape = RoundedCornerShape(32.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ConsoleIconButton(
-                    icon = Icons.Rounded.Shuffle,
-                    contentDescription = "Aleatorio",
-                    active = isShuffle,
-                    size = 40.dp,
-                    iconSize = 19.dp,
-                    onClick = { isShuffle = !isShuffle }
-                )
-
-                ConsoleIconButton(
-                    icon = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Anterior",
-                    active = false,
-                    size = 48.dp,
-                    iconSize = 28.dp,
-                    isTransport = true,
-                    onClick = { skipPrevious() }
-                )
-
-                ConsolePlayButton(
+            },
+            label = "playerSheetTransition"
+        ) { expanded ->
+            if (expanded) {
+                ExpandedNowPlayingScreen(
+                    coreReady = coreReady,
+                    precisionBits = precisionBits,
+                    trackName = currentTrackName,
+                    subtitle = currentSubtitle,
                     isPlaying = isPlaying,
-                    onClick = { isPlaying = !isPlaying }
+                    isShuffle = isShuffle,
+                    repeatMode = repeatMode,
+                    progress = progress,
+                    onProgressChange = { progress = it },
+                    onTogglePlay = { isPlaying = !isPlaying },
+                    onSkipNext = { skipNext() },
+                    onSkipPrevious = { skipPrevious() },
+                    onToggleShuffle = { isShuffle = !isShuffle },
+                    onCycleRepeat = { repeatMode = (repeatMode + 1) % 3 },
+                    onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
+                    onCollapse = { isNowPlayingExpanded = false }
                 )
-
-                ConsoleIconButton(
-                    icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Siguiente",
-                    active = false,
-                    size = 48.dp,
-                    iconSize = 28.dp,
-                    isTransport = true,
-                    onClick = { skipNext() }
-                )
-
-                ConsoleIconButton(
-                    icon = if (repeatMode == 2) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    contentDescription = "Repetir",
-                    active = repeatMode > 0,
-                    size = 40.dp,
-                    iconSize = 19.dp,
-                    onClick = { repeatMode = (repeatMode + 1) % 3 }
+            } else {
+                CollapsedHomeWithPillPlayer(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                    playlist = playlist,
+                    currentIndex = currentIndex,
+                    currentTrackName = currentTrackName,
+                    currentSubtitle = currentSubtitle,
+                    isPlaying = isPlaying,
+                    onSelectTrack = { idx ->
+                        currentIndex = idx
+                        progress = 0f
+                        isPlaying = true
+                    },
+                    onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
+                    onTogglePlay = { isPlaying = !isPlaying },
+                    onSkipNext = { skipNext() },
+                    onExpand = { isNowPlayingExpanded = true }
                 )
             }
         }
@@ -376,27 +274,732 @@ fun AuraRefinedPlayerScreen(coreReady: Boolean, precisionBits: Int) {
 }
 
 @Composable
-private fun UltraPrecisionScrubber(
+private fun ExpandedNowPlayingScreen(
+    coreReady: Boolean,
+    precisionBits: Int,
+    trackName: String,
+    subtitle: String,
+    isPlaying: Boolean,
+    isShuffle: Boolean,
+    repeatMode: Int,
+    progress: Float,
+    onProgressChange: (Float) -> Unit,
+    onTogglePlay: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onCollapse: () -> Unit
+) {
+    var dragY by remember { mutableFloatStateOf(0f) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragY = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragY += dragAmount
+                        if (dragY > 85f) onCollapse()
+                    }
+                )
+            }
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Barra superior: bajar pestaña, indicador técnico y carpeta
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CleanTouchBox(size = 44.dp, onClick = onCollapse) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Minimizar",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            Text(
+                text = if (coreReady) "AURA • ${precisionBits}-BIT DIRECT" else "AURA ULTRA",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.4.sp
+            )
+
+            CleanTouchBox(size = 44.dp, onClick = onOpenFiles) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderOpen,
+                    contentDescription = "Seleccionar audio",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
+        }
+
+        // Carátula difuminada elegante
+        SmokedArtworkCard(isPlaying = isPlaying)
+
+        // Título y subtítulo
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = trackName,
+                color = TextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                color = TextSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Barra medidora fina
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ThinPrecisionScrubber(
+                progress = progress,
+                onProgressChange = onProgressChange
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val totalSecs = (progress * 240).toInt()
+                Text(
+                    text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "LOSSLESS",
+                    color = TextSecondary.copy(alpha = 0.75f),
+                    fontSize = 10.sp,
+                    letterSpacing = 1.4.sp
+                )
+                Text(
+                    text = "04:00",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        // Controles de transporte puros con iconos estilizados de trazo fino (sin cajas alrededor)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CleanTouchBox(size = 44.dp, onClick = onToggleShuffle) {
+                Icon(
+                    imageVector = Icons.Outlined.Shuffle,
+                    contentDescription = "Aleatorio",
+                    tint = if (isShuffle) TextPrimary else TextSecondary.copy(alpha = 0.65f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            CleanTouchBox(size = 54.dp, onClick = onSkipPrevious) {
+                SwaySkipPreviousIcon(
+                    tint = TextPrimary,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+
+            CleanTouchBox(size = 64.dp, onClick = onTogglePlay) {
+                if (isPlaying) {
+                    SwayPauseIcon(
+                        tint = TextPrimary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                } else {
+                    SwayPlayIcon(
+                        tint = TextPrimary,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+            }
+
+            CleanTouchBox(size = 54.dp, onClick = onSkipNext) {
+                SwaySkipNextIcon(
+                    tint = TextPrimary,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+
+            CleanTouchBox(size = 44.dp, onClick = onCycleRepeat) {
+                Icon(
+                    imageVector = if (repeatMode == 2) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
+                    contentDescription = "Repetir",
+                    tint = if (repeatMode > 0) TextPrimary else TextSecondary.copy(alpha = 0.65f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsedHomeWithPillPlayer(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    playlist: List<Uri>,
+    currentIndex: Int,
+    currentTrackName: String,
+    currentSubtitle: String,
+    isPlaying: Boolean,
+    onSelectTrack: (Int) -> Unit,
+    onOpenFiles: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onSkipNext: () -> Unit,
+    onExpand: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Barra superior estilo SWAY (Logo + píldora de búsqueda + icono de ajustes/ecualizador)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "AURA",
+                color = TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp
+            )
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .clickable { onOpenFiles() }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Buscar o abrir pistas",
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            CleanTouchBox(size = 38.dp, onClick = onOpenFiles) {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = "Ajustes DSP",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        // Lista de canciones con miniaturas redondeadas y puntos de menú
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 18.dp)
+        ) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Pistas cargadas",
+                color = TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (playlist.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { onOpenFiles() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Outlined.QueueMusic,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Toca aquí para elegir tus canciones",
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp)
+                ) {
+                    itemsIndexed(playlist) { index, uri ->
+                        val isCurrent = index == currentIndex
+                        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Pista ${index + 1}"
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectTrack(index) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isCurrent) Color.White.copy(alpha = 0.14f)
+                                        else Color.White.copy(alpha = 0.06f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Album,
+                                    contentDescription = null,
+                                    tint = if (isCurrent) SoftAccent else TextSecondary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = name,
+                                    color = if (isCurrent) SoftAccent else TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "FLAC • 64-Bit Float",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            Icon(
+                                imageVector = Icons.Outlined.MoreHoriz,
+                                contentDescription = "Opciones",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // BLOQUE FLOTANTE EN PÍLDORA (Exacto al bloque con disco + título + subtítulo + || + |>| de tu captura)
+        SwayFloatingPillMiniPlayer(
+            trackName = currentTrackName,
+            subtitle = currentSubtitle,
+            isPlaying = isPlaying,
+            onTogglePlay = onTogglePlay,
+            onSkipNext = onSkipNext,
+            onExpand = onExpand
+        )
+
+        // Barra inferior minimalista (Inicio / Buscar / Biblioteca)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(BgDark)
+                .padding(top = 6.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomNavItem(
+                icon = if (selectedTab == 0) Icons.Rounded.Home else Icons.Outlined.Home,
+                label = "Inicio",
+                selected = selectedTab == 0,
+                onClick = { onSelectTab(0) }
+            )
+            BottomNavItem(
+                icon = Icons.Outlined.Search,
+                label = "Buscar",
+                selected = selectedTab == 1,
+                onClick = {
+                    onSelectTab(1)
+                    onOpenFiles()
+                }
+            )
+            BottomNavItem(
+                icon = Icons.Outlined.QueueMusic,
+                label = "Biblioteca",
+                selected = selectedTab == 2,
+                onClick = {
+                    onSelectTab(2)
+                    onOpenFiles()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwayFloatingPillMiniPlayer(
+    trackName: String,
+    subtitle: String,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit,
+    onSkipNext: () -> Unit,
+    onExpand: () -> Unit
+) {
+    var dragUp by remember { mutableFloatStateOf(0f) }
+    var discRotation by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            delay(16L)
+            discRotation = (discRotation + 0.45f) % 360f
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .shadow(
+                elevation = 16.dp,
+                shape = CircleShape,
+                ambientColor = Color.Black,
+                spotColor = Color.Black
+            )
+            .clip(CircleShape)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(PillGlassStart, PillGlassEnd)
+                )
+            )
+            .border(1.dp, SubtleBorder, CircleShape)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragUp = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragUp += dragAmount
+                        if (dragUp < -45f) onExpand()
+                    }
+                )
+            }
+            .clickable { onExpand() }
+            .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Disco circular a la izquierda dentro de la píldora
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(Color(0xFF3B4358), Color(0xFF171A24))
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                .rotate(discRotation),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(BgDark)
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Título y subtítulo exactamente como "El Telefono Carpintero / Las Ardillitas..."
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = trackName,
+                color = TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = subtitle,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // Icono Pausa (||) o Play fino sin caja alrededor
+        CleanTouchBox(size = 38.dp, onClick = onTogglePlay) {
+            if (isPlaying) {
+                SwayPauseIcon(
+                    tint = TextPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            } else {
+                SwayPlayIcon(
+                    tint = TextPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        // Icono Siguiente (|>|) de trazo fino exacto al de la captura
+        CleanTouchBox(size = 38.dp, onClick = onSkipNext) {
+            SwaySkipNextIcon(
+                tint = TextPrimary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomNavItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val color = if (selected) TextPrimary else TextSecondary
+    Column(
+        modifier = Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = color,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+// Icono Pausa (||) limpio y estilizado como en tu captura
+@Composable
+private fun SwayPauseIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val barWidth = size.width * 0.22f
+        val barHeight = size.height * 0.72f
+        val top = (size.height - barHeight) / 2f
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(size.width * 0.22f, top),
+            size = Size(barWidth, barHeight),
+            cornerRadius = radius
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(size.width * 0.56f, top),
+            size = Size(barWidth, barHeight),
+            cornerRadius = radius
+        )
+    }
+}
+
+// Icono Play de trazo fino elegante (estilo outlined de la captura)
+@Composable
+private fun SwayPlayIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.width * 0.085f
+        val path = Path().apply {
+            moveTo(size.width * 0.26f, size.height * 0.18f)
+            lineTo(size.width * 0.82f, size.height * 0.50f)
+            lineTo(size.width * 0.26f, size.height * 0.82f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
+}
+
+// Icono SkipNext (|>|) de trazo fino con triángulo hueco y barra vertical derecha
+@Composable
+private fun SwaySkipNextIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.width * 0.08f
+        val triangle = Path().apply {
+            moveTo(size.width * 0.20f, size.height * 0.20f)
+            lineTo(size.width * 0.66f, size.height * 0.50f)
+            lineTo(size.width * 0.20f, size.height * 0.80f)
+            close()
+        }
+        drawPath(
+            path = triangle,
+            color = tint,
+            style = Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.80f, size.height * 0.20f),
+            end = Offset(size.width * 0.80f, size.height * 0.80f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+// Icono SkipPrevious (|<|) simétrico de trazo fino
+@Composable
+private fun SwaySkipPreviousIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.width * 0.08f
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.20f, size.height * 0.20f),
+            end = Offset(size.width * 0.20f, size.height * 0.80f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
+        val triangle = Path().apply {
+            moveTo(size.width * 0.80f, size.height * 0.20f)
+            lineTo(size.width * 0.34f, size.height * 0.50f)
+            lineTo(size.width * 0.80f, size.height * 0.80f)
+            close()
+        }
+        drawPath(
+            path = triangle,
+            color = tint,
+            style = Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
+}
+
+@Composable
+private fun CleanTouchBox(
+    size: Dp,
+    onClick: () -> Unit,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.86f else 1f,
+        animationSpec = tween(durationMillis = 100, easing = FastOutSlowInEasing),
+        label = "cleanTouchScale"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .scale(scale)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
+@Composable
+private fun ThinPrecisionScrubber(
     progress: Float,
     onProgressChange: (Float) -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
 
     val trackHeight by animateDpAsState(
-        targetValue = if (isDragging) 6.dp else 3.5.dp,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (isDragging) 5.dp else 3.dp,
+        animationSpec = tween(durationMillis = 140),
         label = "scrubberHeight"
     )
     val thumbRadius by animateDpAsState(
-        targetValue = if (isDragging) 7.dp else 4.5.dp,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (isDragging) 6.5.dp else 4.dp,
+        animationSpec = tween(durationMillis = 140),
         label = "scrubberThumb"
     )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(26.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val newProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -422,37 +1025,22 @@ private fun UltraPrecisionScrubber(
             val yCenter = size.height / 2f
             val activeWidth = size.width * progress.coerceIn(0f, 1f)
 
-            // Pista base translúcida
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.12f),
+                color = Color.White.copy(alpha = 0.14f),
                 topLeft = Offset(0f, yCenter - h / 2f),
                 size = Size(size.width, h),
                 cornerRadius = CornerRadius(h / 2f, h / 2f)
             )
 
-            // Pista activa con degradado fino
             if (activeWidth > 0f) {
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            AccentIce.copy(alpha = 0.65f),
-                            TextPrimary
-                        )
-                    ),
+                    color = TextPrimary,
                     topLeft = Offset(0f, yCenter - h / 2f),
                     size = Size(activeWidth, h),
                     cornerRadius = CornerRadius(h / 2f, h / 2f)
                 )
             }
 
-            // Halo difuminado en el punto de lectura
-            drawCircle(
-                color = AccentIce.copy(alpha = if (isDragging) 0.32f else 0.16f),
-                radius = thumbRadius.toPx() * 2.1f,
-                center = Offset(activeWidth, yCenter)
-            )
-
-            // Punto de posición minimalista
             drawCircle(
                 color = TextPrimary,
                 radius = thumbRadius.toPx(),
@@ -463,7 +1051,7 @@ private fun UltraPrecisionScrubber(
 }
 
 @Composable
-private fun SmokedGlassArtwork(isPlaying: Boolean) {
+private fun SmokedArtworkCard(isPlaying: Boolean) {
     val cardScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.015f else 0.985f,
         animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
@@ -475,171 +1063,25 @@ private fun SmokedGlassArtwork(isPlaying: Boolean) {
             .size(274.dp)
             .scale(cardScale)
             .shadow(
-                elevation = if (isPlaying) 28.dp else 14.dp,
-                shape = RoundedCornerShape(30.dp),
-                ambientColor = AmbientMidnight.copy(alpha = 0.5f),
+                elevation = if (isPlaying) 24.dp else 12.dp,
+                shape = RoundedCornerShape(26.dp),
+                ambientColor = Color.Black,
                 spotColor = Color.Black
             )
-            .clip(RoundedCornerShape(30.dp))
+            .clip(RoundedCornerShape(26.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.09f),
-                        Color.White.copy(alpha = 0.025f)
-                    )
+                    colors = listOf(CardGlassStart, CardGlassEnd)
                 )
             )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(GlassBorderTop, GlassBorderBottom)
-                ),
-                shape = RoundedCornerShape(30.dp)
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(164.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            AccentIce.copy(alpha = if (isPlaying) 0.13f else 0.05f),
-                            Color.Transparent
-                        )
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Album,
-                contentDescription = null,
-                tint = TextPrimary.copy(alpha = if (isPlaying) 0.82f else 0.40f),
-                modifier = Modifier.size(84.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ConsolePlayButton(
-    isPlaying: Boolean,
-    onClick: () -> Unit
-) {
-    val haptics = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-        label = "consolePlayScale"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(64.dp)
-            .scale(scale)
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = if (isPlaying) {
-                        listOf(
-                            AccentIce.copy(alpha = 0.28f),
-                            AccentIce.copy(alpha = 0.14f)
-                        )
-                    } else {
-                        listOf(
-                            Color.White.copy(alpha = 0.20f),
-                            Color.White.copy(alpha = 0.09f)
-                        )
-                    }
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        if (isPlaying) AccentIce.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.35f),
-                        Color.White.copy(alpha = 0.08f)
-                    )
-                ),
-                shape = RoundedCornerShape(22.dp)
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
+            .border(1.dp, SubtleBorder, RoundedCornerShape(26.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-            tint = if (isPlaying) AccentIce else TextPrimary,
-            modifier = Modifier.size(34.dp)
-        )
-    }
-}
-
-@Composable
-private fun ConsoleIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    active: Boolean,
-    size: Dp,
-    iconSize: Dp,
-    isTransport: Boolean = false,
-    onClick: () -> Unit
-) {
-    val haptics = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1f,
-        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
-        label = "consoleIconScale"
-    )
-
-    val tint by animateColorAsState(
-        targetValue = when {
-            active -> AccentIce
-            isPressed -> AccentIce
-            isTransport -> TextPrimary.copy(alpha = 0.92f)
-            else -> TextMuted
-        },
-        animationSpec = tween(durationMillis = 150),
-        label = "consoleIconTint"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(size)
-            .scale(scale)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (active) AccentIce.copy(alpha = 0.12f)
-                else if (isPressed) Color.White.copy(alpha = 0.08f)
-                else Color.Transparent
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(iconSize)
+            imageVector = Icons.Outlined.Album,
+            contentDescription = null,
+            tint = TextPrimary.copy(alpha = if (isPlaying) 0.85f else 0.42f),
+            modifier = Modifier.size(92.dp)
         )
     }
 }
