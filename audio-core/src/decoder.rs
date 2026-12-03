@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -13,22 +13,27 @@ use symphonia::core::audio::{AudioBuffer, AudioBufferRef, Signal};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::conv::FromSample;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::sample::Sample;
+use symphonia::core::units::Time;
 use symphonia::default::{get_codecs, get_probe};
+
+const NO_SEEK_SENTINEL: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TrackInfo {
     pub sample_rate: u32,
     pub channels: usize,
+    pub duration_seconds: f64,
 }
 
 pub struct SymphoniaRingPlayer {
     consumer: HeapCons<f64>,
     stop_flag: Arc<AtomicBool>,
+    seek_target_bits: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
     pub track_info: TrackInfo,
 }
@@ -73,6 +78,15 @@ impl SymphoniaRingPlayer {
             .unwrap_or(2)
             .max(1);
 
+        let duration_seconds = match (track.codec_params.n_frames, track.codec_params.time_base) {
+            (Some(frames), Some(tb)) => {
+                let t = tb.calc_time(frames);
+                t.seconds as f64 + t.frac
+            }
+            (Some(frames), None) if sample_rate > 0 => frames as f64 / sample_rate as f64,
+            _ => 0.0,
+        };
+
         let mut decoder = get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| format!("Error creando decodificador Symphonia: {e}"))?;
@@ -80,24 +94,54 @@ impl SymphoniaRingPlayer {
         let rb = HeapRb::<f64>::new(ring_capacity_samples.max(8192));
         let (mut producer, consumer) = Split::split(rb);
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let seek_target_bits = Arc::new(AtomicU64::new(NO_SEEK_SENTINEL));
+
         let thread_stop = Arc::clone(&stop_flag);
+        let thread_seek = Arc::clone(&seek_target_bits);
 
         let worker = thread::spawn(move || {
             let mut interleaved_f64: Vec<f64> = Vec::with_capacity(8192);
 
             while !thread_stop.load(Ordering::Relaxed) {
+                // Revisar si se solicitó un salto (seek) a otro segundo
+                let req_bits = thread_seek.swap(NO_SEEK_SENTINEL, Ordering::AcqRel);
+                if req_bits != NO_SEEK_SENTINEL {
+                    let target_secs = f64::from_bits(req_bits).max(0.0);
+                    let secs_whole = target_secs.trunc() as u64;
+                    let frac = target_secs.fract();
+                    let seek_time = Time::new(secs_whole, frac);
+
+                    if format_reader
+                        .seek(
+                            SeekMode::Accurate,
+                            SeekTo::Time {
+                                time: seek_time,
+                                track_id: Some(track_id),
+                            },
+                        )
+                        .is_ok()
+                    {
+                        decoder.reset();
+                    }
+                }
+
                 let packet = match format_reader.next_packet() {
                     Ok(pkt) => pkt,
                     Err(SymphoniaError::IoError(ref err))
                         if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                     {
-                        break;
+                        // Esperamos por si el usuario hace seek hacia atrás al terminar la pista
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
                     }
                     Err(SymphoniaError::ResetRequired) => {
                         decoder.reset();
                         continue;
                     }
-                    Err(_) => break,
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
                 };
 
                 if packet.track_id() != track_id {
@@ -107,8 +151,8 @@ impl SymphoniaRingPlayer {
                 let decoded = match decoder.decode(&packet) {
                     Ok(buf) => buf,
                     Err(SymphoniaError::DecodeError(_)) => continue,
-                    Err(SymphoniaError::IoError(_)) => break,
-                    Err(_) => break,
+                    Err(SymphoniaError::IoError(_)) => continue,
+                    Err(_) => continue,
                 };
 
                 interleaved_f64.clear();
@@ -116,6 +160,10 @@ impl SymphoniaRingPlayer {
 
                 let mut offset = 0;
                 while offset < interleaved_f64.len() && !thread_stop.load(Ordering::Relaxed) {
+                    // Si llega un nuevo seek mientras el buffer está lleno, abortamos el bloque viejo
+                    if thread_seek.load(Ordering::Acquire) != NO_SEEK_SENTINEL {
+                        break;
+                    }
                     let pushed = producer.push_slice(&interleaved_f64[offset..]);
                     offset += pushed;
                     if pushed == 0 {
@@ -128,12 +176,24 @@ impl SymphoniaRingPlayer {
         Ok(Self {
             consumer,
             stop_flag,
+            seek_target_bits,
             worker: Some(worker),
             track_info: TrackInfo {
                 sample_rate,
                 channels,
+                duration_seconds,
             },
         })
+    }
+
+    /// Solicita saltar a un segundo específico y vacía las muestras pendientes del buffer.
+    pub fn seek_to_seconds(&mut self, seconds: f64) {
+        self.seek_target_bits
+            .store(seconds.max(0.0).to_bits(), Ordering::Release);
+        let available = self.consumer.occupied_len();
+        if available > 0 {
+            self.consumer.skip(available);
+        }
     }
 
     /// Extrae muestras f64 para alimentar tu cadena DSP.
