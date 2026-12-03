@@ -17,6 +17,7 @@ struct AudioEngineController {
     state: Arc<PlaybackState>,
     engine: Option<OboeEngine>,
     active_sample_rate: u32,
+    track_duration_seconds: f64,
 }
 
 static CONTROLLER: OnceLock<Mutex<AudioEngineController>> = OnceLock::new();
@@ -27,6 +28,7 @@ fn get_controller() -> &'static Mutex<AudioEngineController> {
             state: PlaybackState::new(),
             engine: None,
             active_sample_rate: 48_000,
+            track_duration_seconds: 0.0,
         })
     })
 }
@@ -83,18 +85,17 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     };
     let path_str: String = rust_path.into();
 
-    // Abrimos y decodificamos la pista con un ring buffer de ~262,144 muestras f64.
     let Ok(new_player) = SymphoniaRingPlayer::open_file(&path_str, 262_144) else {
         return JNI_FALSE;
     };
 
     let track_rate = new_player.track_info.sample_rate as i32;
+    let duration_secs = new_player.track_info.duration_seconds;
 
     let Ok(mut ctrl) = get_controller().lock() else {
         return JNI_FALSE;
     };
 
-    // Si cambió el sample rate de la pista, reiniciamos el stream de Oboe para igualarlo.
     if ctrl.engine.is_none() || ctrl.active_sample_rate != new_player.track_info.sample_rate {
         if let Some(mut old_engine) = ctrl.engine.take() {
             old_engine.stop();
@@ -106,6 +107,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
         }
     }
 
+    ctrl.track_duration_seconds = duration_secs;
     ctrl.state.reset_position();
     if let Ok(mut player_guard) = ctrl.state.player.lock() {
         *player_guard = Some(new_player);
@@ -169,5 +171,39 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPositionSe
         ctrl.state.position_seconds(ctrl.active_sample_rate)
     } else {
         0.0
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetDurationSeconds(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jdouble {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.track_duration_seconds
+    } else {
+        0.0
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSeekToSeconds(
+    _env: JNIEnv,
+    _class: JClass,
+    seconds: jdouble,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        let clamped = if ctrl.track_duration_seconds > 0.0 {
+            seconds.clamp(0.0, ctrl.track_duration_seconds)
+        } else {
+            seconds.max(0.0)
+        };
+        let sr = ctrl.active_sample_rate;
+        ctrl.state.set_position_seconds(clamped, sr);
+        if let Ok(mut guard) = ctrl.state.player.lock() {
+            if let Some(ref mut player) = *guard {
+                player.seek_to_seconds(clamped);
+            }
+        }
     }
 }
