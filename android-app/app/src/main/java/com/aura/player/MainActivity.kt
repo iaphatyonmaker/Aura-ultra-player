@@ -1,16 +1,20 @@
 package com.aura.ultraplayer
 
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -33,6 +37,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
@@ -46,6 +51,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -56,8 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// Paleta oscura elegante y madura
+// Paleta oscura madura y cristal difuminado
 private val BgDark = Color(0xFF0A0B0E)
+private val DrawerGlassBg = Color(0xFF141720).copy(alpha = 0.88f)
 private val PillGlassStart = Color(0xFF232734).copy(alpha = 0.92f)
 private val PillGlassEnd = Color(0xFF171922).copy(alpha = 0.95f)
 private val CardGlassStart = Color(0xFFFFFFFF).copy(alpha = 0.08f)
@@ -66,6 +73,17 @@ private val SubtleBorder = Color(0xFFFFFFFF).copy(alpha = 0.12f)
 private val TextPrimary = Color(0xFFF5F7FA)
 private val TextSecondary = Color(0xFF9AA1AE)
 private val SoftAccent = Color(0xFFD6E4F5)
+
+private enum class LibrarySection(val title: String) {
+    ACTUAL("Actual"),
+    ALL_SONGS("Todas las canciones"),
+    ALBUMS("Álbumes"),
+    ARTISTS("Artistas"),
+    GENRE("Género"),
+    YEARS("Años"),
+    PLAYLISTS("Listas de reproducción"),
+    FOLDERS("Carpetas")
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,11 +106,13 @@ class MainActivity : ComponentActivity() {
 fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
-    var repeatMode by remember { mutableIntStateOf(0) } // 0: Off, 1: All, 2: One
+    var repeatMode by remember { mutableIntStateOf(0) }
     var progress by remember { mutableFloatStateOf(0.28f) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var isNowPlayingExpanded by remember { mutableStateOf(true) }
+    var isDrawerOpen by remember { mutableStateOf(false) }
+    var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -185,80 +205,224 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         label = "blurAlpha"
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgDark)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF283A5A).copy(alpha = blurAlpha), Color.Transparent),
-                    center = Offset(size.width * (0.35f + drift), size.height * 0.25f),
-                    radius = size.width * 0.95f
-                ),
-                radius = size.width * 0.95f,
-                center = Offset(size.width * (0.35f + drift), size.height * 0.25f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF3A3248).copy(alpha = blurAlpha * 0.7f), Color.Transparent),
-                    center = Offset(size.width * (0.65f - drift), size.height * 0.78f),
-                    radius = size.width * 0.90f
-                ),
-                radius = size.width * 0.90f,
-                center = Offset(size.width * (0.65f - drift), size.height * 0.78f)
+    val contentBlurRadius by animateDpAsState(
+        targetValue = if (isDrawerOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 18.dp else 0.dp,
+        animationSpec = tween(durationMillis = 240),
+        label = "contentBlur"
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Contenido principal desenfocable al abrir la pestaña lateral
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BgDark)
+                .blur(contentBlurRadius)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFF283A5A).copy(alpha = blurAlpha), Color.Transparent),
+                        center = Offset(size.width * (0.35f + drift), size.height * 0.25f),
+                        radius = size.width * 0.95f
+                    ),
+                    radius = size.width * 0.95f,
+                    center = Offset(size.width * (0.35f + drift), size.height * 0.25f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFF3A3248).copy(alpha = blurAlpha * 0.7f), Color.Transparent),
+                        center = Offset(size.width * (0.65f - drift), size.height * 0.78f),
+                        radius = size.width * 0.90f
+                    ),
+                    radius = size.width * 0.90f,
+                    center = Offset(size.width * (0.65f - drift), size.height * 0.78f)
+                )
+            }
+
+            AnimatedContent(
+                targetState = isNowPlayingExpanded,
+                transitionSpec = {
+                    if (targetState) {
+                        (slideInVertically { it / 3 } + fadeIn(tween(260)))
+                            .togetherWith(fadeOut(tween(180)))
+                    } else {
+                        fadeIn(tween(220))
+                            .togetherWith(slideOutVertically { it / 3 } + fadeOut(tween(220)))
+                    }
+                },
+                label = "playerSheetTransition"
+            ) { expanded ->
+                if (expanded) {
+                    ExpandedNowPlayingScreen(
+                        coreReady = coreReady,
+                        precisionBits = precisionBits,
+                        trackName = currentTrackName,
+                        subtitle = currentSubtitle,
+                        isPlaying = isPlaying,
+                        isShuffle = isShuffle,
+                        repeatMode = repeatMode,
+                        progress = progress,
+                        onProgressChange = { progress = it },
+                        onTogglePlay = { isPlaying = !isPlaying },
+                        onSkipNext = { skipNext() },
+                        onSkipPrevious = { skipPrevious() },
+                        onToggleShuffle = { isShuffle = !isShuffle },
+                        onCycleRepeat = { repeatMode = (repeatMode + 1) % 3 },
+                        onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
+                        onOpenDrawer = { isDrawerOpen = true },
+                        onCollapse = { isNowPlayingExpanded = false }
+                    )
+                } else {
+                    CollapsedHomeWithPillPlayer(
+                        activeSection = activeSection,
+                        playlist = playlist,
+                        currentIndex = currentIndex,
+                        currentTrackName = currentTrackName,
+                        currentSubtitle = currentSubtitle,
+                        isPlaying = isPlaying,
+                        onOpenDrawer = { isDrawerOpen = true },
+                        onSelectTrack = { idx ->
+                            currentIndex = idx
+                            progress = 0f
+                            isPlaying = true
+                        },
+                        onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
+                        onTogglePlay = { isPlaying = !isPlaying },
+                        onSkipNext = { skipNext() },
+                        onExpand = { isNowPlayingExpanded = true }
+                    )
+                }
+            }
+        }
+
+        // Capa oscura difuminada que desenfoca todo cuando se accede a la pestaña lateral
+        AnimatedVisibility(
+            visible = isDrawerOpen,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(200))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { isDrawerOpen = false }
             )
         }
 
-        AnimatedContent(
-            targetState = isNowPlayingExpanded,
-            transitionSpec = {
-                if (targetState) {
-                    (slideInVertically { it / 3 } + fadeIn(tween(260)))
-                        .togetherWith(fadeOut(tween(180)))
-                } else {
-                    fadeIn(tween(220))
-                        .togetherWith(slideOutVertically { it / 3 } + fadeOut(tween(220)))
+        // Pestaña lateral con efecto blur en el orden solicitado hasta Carpetas
+        AnimatedVisibility(
+            visible = isDrawerOpen,
+            enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(200)),
+            exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(180))
+        ) {
+            BlurLibraryDrawer(
+                selectedSection = activeSection,
+                onSelectSection = { section ->
+                    activeSection = section
+                    isDrawerOpen = false
+                    if (section == LibrarySection.ACTUAL) {
+                        isNowPlayingExpanded = true
+                    } else {
+                        isNowPlayingExpanded = false
+                    }
+                    if (section == LibrarySection.FOLDERS) {
+                        filePicker.launch(arrayOf("audio/*"))
+                    }
                 }
-            },
-            label = "playerSheetTransition"
-        ) { expanded ->
-            if (expanded) {
-                ExpandedNowPlayingScreen(
-                    coreReady = coreReady,
-                    precisionBits = precisionBits,
-                    trackName = currentTrackName,
-                    subtitle = currentSubtitle,
-                    isPlaying = isPlaying,
-                    isShuffle = isShuffle,
-                    repeatMode = repeatMode,
-                    progress = progress,
-                    onProgressChange = { progress = it },
-                    onTogglePlay = { isPlaying = !isPlaying },
-                    onSkipNext = { skipNext() },
-                    onSkipPrevious = { skipPrevious() },
-                    onToggleShuffle = { isShuffle = !isShuffle },
-                    onCycleRepeat = { repeatMode = (repeatMode + 1) % 3 },
-                    onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
-                    onCollapse = { isNowPlayingExpanded = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BlurLibraryDrawer(
+    selectedSection: LibrarySection,
+    onSelectSection: (LibrarySection) -> Unit
+) {
+    val items = listOf(
+        Triple(LibrarySection.ACTUAL, Icons.Outlined.PlayArrow, "Actual"),
+        Triple(LibrarySection.ALL_SONGS, Icons.Outlined.MusicNote, "Todas las canciones"),
+        Triple(LibrarySection.ALBUMS, Icons.Outlined.Album, "Álbumes"),
+        Triple(LibrarySection.ARTISTS, Icons.Outlined.Mic, "Artistas"),
+        Triple(LibrarySection.GENRE, Icons.Outlined.Audiotrack, "Género"),
+        Triple(LibrarySection.YEARS, Icons.Outlined.CalendarToday, "Años"),
+        Triple(LibrarySection.PLAYLISTS, Icons.Outlined.QueueMusic, "Listas de reproducción"),
+        Triple(LibrarySection.FOLDERS, Icons.Outlined.FolderOpen, "Carpetas")
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(292.dp)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        DrawerGlassBg,
+                        Color(0xFF0E1017).copy(alpha = 0.94f)
+                    )
                 )
-            } else {
-                CollapsedHomeWithPillPlayer(
-                    playlist = playlist,
-                    currentIndex = currentIndex,
-                    currentTrackName = currentTrackName,
-                    currentSubtitle = currentSubtitle,
-                    isPlaying = isPlaying,
-                    onSelectTrack = { idx ->
-                        currentIndex = idx
-                        progress = 0f
-                        isPlaying = true
-                    },
-                    onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
-                    onTogglePlay = { isPlaying = !isPlaying },
-                    onSkipNext = { skipNext() },
-                    onExpand = { isNowPlayingExpanded = true }
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(listOf(SubtleBorder, Color.Transparent)),
+                shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        items.forEach { (section, icon, label) ->
+            val isSelected = selectedSection == section
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (isSelected) Color.White.copy(alpha = 0.12f)
+                        else Color.Transparent
+                    )
+                    .clickable { onSelectSection(section) }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (isSelected) TextPrimary else TextSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(16.dp))
+                Text(
+                    text = label,
+                    color = if (isSelected) TextPrimary else TextPrimary.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreeDotsMenuButton(onClick: () -> Unit) {
+    CleanTouchBox(size = 42.dp, onClick = onClick) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(3.5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(TextPrimary)
                 )
             }
         }
@@ -282,6 +446,7 @@ private fun ExpandedNowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenDrawer: () -> Unit,
     onCollapse: () -> Unit
 ) {
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -304,32 +469,37 @@ private fun ExpandedNowPlayingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
+        // Barra superior: tres puntos pequeños (sin logo AURA), bajar pestaña y carpeta
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CleanTouchBox(size = 44.dp, onClick = onCollapse) {
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "Minimizar",
-                    tint = TextPrimary,
-                    modifier = Modifier.size(28.dp)
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ThreeDotsMenuButton(onClick = onOpenDrawer)
+                Spacer(modifier = Modifier.width(6.dp))
+                CleanTouchBox(size = 42.dp, onClick = onCollapse) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Minimizar",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
 
             Text(
-                text = if (coreReady) "AURA • ${precisionBits}-BIT DIRECT" else "AURA ULTRA",
+                text = if (coreReady) "${precisionBits}-BIT DIRECT" else "HI-RES",
                 color = TextSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.4.sp
             )
 
-            CleanTouchBox(size = 44.dp, onClick = onOpenFiles) {
+            CleanTouchBox(size = 42.dp, onClick = onOpenFiles) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
-                    contentDescription = "Seleccionar audio",
+                    contentDescription = "Carpetas",
                     tint = TextPrimary,
                     modifier = Modifier.size(23.dp)
                 )
@@ -390,6 +560,7 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
+        // Iconos puros sin cajas alrededor
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -448,11 +619,13 @@ private fun ExpandedNowPlayingScreen(
 
 @Composable
 private fun CollapsedHomeWithPillPlayer(
+    activeSection: LibrarySection,
     playlist: List<Uri>,
     currentIndex: Int,
     currentTrackName: String,
     currentSubtitle: String,
     isPlaying: Boolean,
+    onOpenDrawer: () -> Unit,
     onSelectTrack: (Int) -> Unit,
     onOpenFiles: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -465,21 +638,15 @@ private fun CollapsedHomeWithPillPlayer(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Barra superior limpia (Logo AURA + búsqueda/abrir archivos + ajustes)
+        // Barra superior: tres puntos pequeños (sin logo AURA) + búsqueda + carpeta
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "AURA",
-                color = TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.8.sp
-            )
+            ThreeDotsMenuButton(onClick = onOpenDrawer)
 
             Row(
                 modifier = Modifier
@@ -507,25 +674,24 @@ private fun CollapsedHomeWithPillPlayer(
                 )
             }
 
-            CleanTouchBox(size = 38.dp, onClick = onOpenFiles) {
+            CleanTouchBox(size = 40.dp, onClick = onOpenFiles) {
                 Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = "Ajustes DSP",
+                    imageVector = Icons.Outlined.FolderOpen,
+                    contentDescription = "Carpetas",
                     tint = TextPrimary,
                     modifier = Modifier.size(22.dp)
                 )
             }
         }
 
-        // Lista de canciones
         Column(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 18.dp)
         ) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Pistas cargadas",
+                text = activeSection.title,
                 color = TextPrimary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
@@ -541,14 +707,14 @@ private fun CollapsedHomeWithPillPlayer(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Outlined.QueueMusic,
+                            imageVector = Icons.Outlined.FolderOpen,
                             contentDescription = null,
                             tint = TextSecondary,
                             modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Toca aquí para elegir tus canciones",
+                            text = "Toca aquí o en Carpetas para elegir música",
                             color = TextSecondary,
                             fontSize = 14.sp
                         )
@@ -620,7 +786,7 @@ private fun CollapsedHomeWithPillPlayer(
             }
         }
 
-        // BLOQUE FLOTANTE EN PÍLDORA HASTA ABAJO (sin barra de Inicio/Buscar/Biblioteca debajo)
+        // Bloque flotante en píldora hasta abajo
         SwayFloatingPillMiniPlayer(
             trackName = currentTrackName,
             subtitle = currentSubtitle,
