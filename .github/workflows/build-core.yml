@@ -1,0 +1,43 @@
+name: Build Aura Audio Core (ARM64)
+
+on:
+  push:
+    branches: [ "main", "principal" ]
+  workflow_dispatch:
+
+jobs:
+  build-rust-core:
+    name: Compilar Núcleo Rust HQ-64 (aarch64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código fuente
+        uses: actions/checkout@v4
+
+      - name: Configurar Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+          add-to-path: false
+
+      - name: Instalar Rust y target ARM64
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Instalar cargo-ndk
+        run: cargo install cargo-ndk
+
+      - name: Compilar libaura_audio_core.so (Release ARM64)
+        working-directory: audio-core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cargo ndk -t arm64-v8a -p 26 -o ./jniLibs build --release
+
+      - name: Subir librería compilada (.so)
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-audio-core-arm64
+          path: audio-core/jniLibs/arm64-v8a/libaura_audio_core.so
