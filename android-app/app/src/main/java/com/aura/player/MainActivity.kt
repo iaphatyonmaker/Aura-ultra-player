@@ -51,7 +51,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Paleta oscura madura y cristal difuminado
 private val BgDark = Color(0xFF0A0B0E)
@@ -212,7 +212,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Contenido principal desenfocable al abrir la pestaña lateral
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -270,7 +269,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onToggleShuffle = { isShuffle = !isShuffle },
                         onCycleRepeat = { repeatMode = (repeatMode + 1) % 3 },
                         onOpenFiles = { filePicker.launch(arrayOf("audio/*")) },
-                        onOpenDrawer = { isDrawerOpen = true },
                         onCollapse = { isNowPlayingExpanded = false }
                     )
                 } else {
@@ -296,7 +294,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
         }
 
-        // Capa oscura difuminada que desenfoca todo cuando se accede a la pestaña lateral
         AnimatedVisibility(
             visible = isDrawerOpen,
             enter = fadeIn(tween(220)),
@@ -313,7 +310,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             )
         }
 
-        // Pestaña lateral con efecto blur en el orden solicitado hasta Carpetas
         AnimatedVisibility(
             visible = isDrawerOpen,
             enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(200)),
@@ -410,17 +406,58 @@ private fun BlurLibraryDrawer(
     }
 }
 
+// Tres bolitas que saltan una enseguida de la otra SOLO UNA VEZ al presionarlas
 @Composable
 private fun ThreeDotsMenuButton(onClick: () -> Unit) {
-    CleanTouchBox(size = 42.dp, onClick = onClick) {
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var isHopping by remember { mutableStateOf(false) }
+
+    val hop1 = remember { Animatable(0f) }
+    val hop2 = remember { Animatable(0f) }
+    val hop3 = remember { Animatable(0f) }
+    val hops = listOf(hop1, hop2, hop3)
+
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (isHopping) return@clickable
+                isHopping = true
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch {
+                    hops.forEachIndexed { idx, anim ->
+                        launch {
+                            delay(idx * 65L)
+                            anim.animateTo(
+                                targetValue = -6f,
+                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                            )
+                            anim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                            )
+                        }
+                    }
+                    delay(320L)
+                    isHopping = false
+                    onClick()
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(3.5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            repeat(3) {
+            hops.forEach { anim ->
                 Box(
                     modifier = Modifier
-                        .size(4.dp)
+                        .offset(y = anim.value.dp)
+                        .size(4.2.dp)
                         .clip(CircleShape)
                         .background(TextPrimary)
                 )
@@ -446,7 +483,6 @@ private fun ExpandedNowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onOpenFiles: () -> Unit,
-    onOpenDrawer: () -> Unit,
     onCollapse: () -> Unit
 ) {
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -469,23 +505,19 @@ private fun ExpandedNowPlayingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Barra superior: tres puntos pequeños (sin logo AURA), bajar pestaña y carpeta
+        // En la pantalla de reproducción NO se muestran los tres puntos; solo bajar pestaña, indicador y carpeta
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ThreeDotsMenuButton(onClick = onOpenDrawer)
-                Spacer(modifier = Modifier.width(6.dp))
-                CleanTouchBox(size = 42.dp, onClick = onCollapse) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Minimizar",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
+            CleanTouchBox(size = 44.dp, onClick = onCollapse) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Minimizar",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(28.dp)
+                )
             }
 
             Text(
@@ -496,7 +528,7 @@ private fun ExpandedNowPlayingScreen(
                 letterSpacing = 1.4.sp
             )
 
-            CleanTouchBox(size = 42.dp, onClick = onOpenFiles) {
+            CleanTouchBox(size = 44.dp, onClick = onOpenFiles) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
                     contentDescription = "Carpetas",
@@ -560,7 +592,6 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
-        // Iconos puros sin cajas alrededor
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -638,7 +669,7 @@ private fun CollapsedHomeWithPillPlayer(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Barra superior: tres puntos pequeños (sin logo AURA) + búsqueda + carpeta
+        // Los tres puntos solo aparecen aquí cuando la pestaña de reproducción se deslizó hacia abajo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -786,7 +817,6 @@ private fun CollapsedHomeWithPillPlayer(
             }
         }
 
-        // Bloque flotante en píldora hasta abajo
         SwayFloatingPillMiniPlayer(
             trackName = currentTrackName,
             subtitle = currentSubtitle,
