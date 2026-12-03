@@ -1,4 +1,4 @@
-package com.aura.player
+package com.aura.ultraplayer
 
 object AudioBridge {
     init {
