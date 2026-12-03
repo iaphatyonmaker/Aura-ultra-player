@@ -13,6 +13,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -27,11 +29,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,18 +45,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// Paleta Glassmorphism Oscuro Maduro (Obsidiana, Cristal Ahumado, Platino y Azul Pizarra)
-private val BgObsidian = Color(0xFF07090D)
-private val AmbientSlateBlue = Color(0xFF2B4C7E)
-private val AmbientWarmSilver = Color(0xFF4A5568)
-private val GlassFillTop = Color(0xFFFFFFFF).copy(alpha = 0.09f)
-private val GlassFillBottom = Color(0xFFFFFFFF).copy(alpha = 0.03f)
-private val GlassStrokeTop = Color(0xFFFFFFFF).copy(alpha = 0.22f)
-private val GlassStrokeBottom = Color(0xFFFFFFFF).copy(alpha = 0.05f)
-private val PlatinumAccent = Color(0xFFDCE6F2)
-private val SoftIceAccent = Color(0xFF93C5FD)
+// Paleta Glassmorphism Oscuro Maduro (Obsidiana, Cristal Ahumado y Platino)
+private val BgObsidian = Color(0xFF06080C)
+private val AmbientMidnight = Color(0xFF1E3A5F)
+private val AmbientSlate = Color(0xFF334155)
+private val GlassSurfaceTop = Color(0xFFFFFFFF).copy(alpha = 0.08f)
+private val GlassSurfaceBottom = Color(0xFFFFFFFF).copy(alpha = 0.025f)
+private val GlassBorderTop = Color(0xFFFFFFFF).copy(alpha = 0.20f)
+private val GlassBorderBottom = Color(0xFFFFFFFF).copy(alpha = 0.04f)
+private val AccentIce = Color(0xFFBAE6FD)
 private val TextPrimary = Color(0xFFF8FAFC)
-private val TextSecondary = Color(0xFF94A3B8)
+private val TextMuted = Color(0xFF8896AB)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,7 +65,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                AuraGlassPlayerScreen(
+                AuraRefinedPlayerScreen(
                     coreReady = coreReady,
                     precisionBits = precisionBits
                 )
@@ -71,11 +75,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
+fun AuraRefinedPlayerScreen(coreReady: Boolean, precisionBits: Int) {
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) } // 0: Off, 1: All, 2: One
-    var progress by remember { mutableFloatStateOf(0.24f) }
+    var progress by remember { mutableFloatStateOf(0.28f) }
     var playlist by remember { mutableStateOf(listOf<Uri>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
 
@@ -146,19 +150,18 @@ fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             ?: "Aura Ultra • Hi-Res Audio"
     }
 
-    // Respiración difuminada muy suave y madura en el fondo
-    val ambientTransition = rememberInfiniteTransition(label = "glassAmbient")
+    val ambientTransition = rememberInfiniteTransition(label = "refinedAmbient")
     val drift by ambientTransition.animateFloat(
-        initialValue = -0.06f,
-        targetValue = 0.06f,
+        initialValue = -0.05f,
+        targetValue = 0.05f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9000, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 10000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "ambientDrift"
+        label = "drift"
     )
     val ambientAlpha by animateFloatAsState(
-        targetValue = if (isPlaying) 0.34f else 0.18f,
+        targetValue = if (isPlaying) 0.36f else 0.18f,
         animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
         label = "ambientAlpha"
     )
@@ -168,32 +171,25 @@ fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             .fillMaxSize()
             .background(BgObsidian)
     ) {
-        // Capa atmosférica difuminada (Blur ambiental sutil y elegante)
+        // Luz difuminada ambiental de fondo
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        AmbientSlateBlue.copy(alpha = ambientAlpha),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * (0.35f + drift), size.height * 0.28f),
+                    colors = listOf(AmbientMidnight.copy(alpha = ambientAlpha), Color.Transparent),
+                    center = Offset(size.width * (0.30f + drift), size.height * 0.25f),
                     radius = size.width * 0.95f
                 ),
                 radius = size.width * 0.95f,
-                center = Offset(size.width * (0.35f + drift), size.height * 0.28f)
+                center = Offset(size.width * (0.30f + drift), size.height * 0.25f)
             )
-
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        AmbientWarmSilver.copy(alpha = ambientAlpha * 0.65f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * (0.68f - drift), size.height * 0.72f),
+                    colors = listOf(AmbientSlate.copy(alpha = ambientAlpha * 0.6f), Color.Transparent),
+                    center = Offset(size.width * (0.72f - drift), size.height * 0.78f),
                     radius = size.width * 0.90f
                 ),
                 radius = size.width * 0.90f,
-                center = Offset(size.width * (0.68f - drift), size.height * 0.72f)
+                center = Offset(size.width * (0.72f - drift), size.height * 0.78f)
             )
         }
 
@@ -206,18 +202,18 @@ fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Barra superior translúcida
+            // Encabezado minimalista
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = Color.White.copy(alpha = 0.05f),
+                    color = Color.White.copy(alpha = 0.045f),
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(
                         width = 1.dp,
-                        brush = Brush.verticalGradient(listOf(GlassStrokeTop, GlassStrokeBottom))
+                        brush = Brush.verticalGradient(listOf(GlassBorderTop, GlassBorderBottom))
                     )
                 ) {
                     Row(
@@ -228,33 +224,33 @@ fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (coreReady) SoftIceAccent else TextSecondary)
+                                .background(if (coreReady) AccentIce else TextMuted)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (coreReady) "DIRECT ${precisionBits}-BIT" else "STANDBY",
-                            color = PlatinumAccent,
+                            text = if (coreReady) "DSP ${precisionBits}-BIT" else "STANDBY",
+                            color = TextPrimary.copy(alpha = 0.88f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            letterSpacing = 1.2.sp
+                            letterSpacing = 1.3.sp
                         )
                     }
                 }
 
-                GlassIconButton(
+                ConsoleIconButton(
                     icon = Icons.Rounded.FolderOpen,
                     contentDescription = "Cargar audio",
                     active = playlist.isNotEmpty(),
-                    size = 44.dp,
+                    size = 42.dp,
                     iconSize = 20.dp,
                     onClick = { filePicker.launch(arrayOf("audio/*")) }
                 )
             }
 
-            // Tarjeta de carátula tipo cristal ahumado con halo difuminado
-            GlassArtworkCard(isPlaying = isPlaying)
+            // Carátula de vidrio ahumado
+            SmokedGlassArtwork(isPlaying = isPlaying)
 
-            // Información de pista con tipografía limpia y aireada
+            // Título y subtítulo
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -269,92 +265,109 @@ fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (playlist.isEmpty()) "Selecciona tus archivos FLAC o Hi-Res"
-                    else "Pista ${currentIndex + 1} de ${playlist.size}  •  64-Bit Floating Point",
-                    color = TextSecondary,
+                    text = if (playlist.isEmpty()) "Toca la carpeta para añadir música"
+                    else "Pista ${currentIndex + 1} de ${playlist.size}  •  64-Bit Float",
+                    color = TextMuted,
                     fontSize = 13.sp
                 )
             }
 
-            // Barra de progreso minimalista y translúcida
+            // Barra medidora personalizada ultrafina + tiempos
             Column(modifier = Modifier.fillMaxWidth()) {
-                Slider(
-                    value = progress,
-                    onValueChange = { progress = it },
-                    colors = SliderDefaults.colors(
-                        thumbColor = TextPrimary,
-                        activeTrackColor = PlatinumAccent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.12f)
-                    )
+                UltraPrecisionScrubber(
+                    progress = progress,
+                    onProgressChange = { progress = it }
                 )
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val totalSecs = (progress * 240).toInt()
                     Text(
                         text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "LOSSLESS",
-                        color = TextSecondary.copy(alpha = 0.8f),
-                        fontSize = 11.sp,
-                        letterSpacing = 1.4.sp
+                        text = "LOSSLESS PCM",
+                        color = AccentIce.copy(alpha = 0.72f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.5.sp
                     )
                     Text(
                         text = "04:00",
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
 
-            // Controles de transporte en cristal ahumado
+            // Consola de botones unificada en cápsula de cristal difuminado
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 10.dp),
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(GlassSurfaceTop, GlassSurfaceBottom)
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(GlassBorderTop, GlassBorderBottom)
+                        ),
+                        shape = RoundedCornerShape(32.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassIconButton(
+                ConsoleIconButton(
                     icon = Icons.Rounded.Shuffle,
                     contentDescription = "Aleatorio",
                     active = isShuffle,
-                    size = 44.dp,
-                    iconSize = 20.dp,
+                    size = 40.dp,
+                    iconSize = 19.dp,
                     onClick = { isShuffle = !isShuffle }
                 )
 
-                GlassTransportButton(
+                ConsoleIconButton(
                     icon = Icons.Rounded.SkipPrevious,
                     contentDescription = "Anterior",
-                    size = 60.dp,
-                    iconSize = 30.dp,
+                    active = false,
+                    size = 48.dp,
+                    iconSize = 28.dp,
+                    isTransport = true,
                     onClick = { skipPrevious() }
                 )
 
-                GlassPlayButton(
+                ConsolePlayButton(
                     isPlaying = isPlaying,
                     onClick = { isPlaying = !isPlaying }
                 )
 
-                GlassTransportButton(
+                ConsoleIconButton(
                     icon = Icons.Rounded.SkipNext,
                     contentDescription = "Siguiente",
-                    size = 60.dp,
-                    iconSize = 30.dp,
+                    active = false,
+                    size = 48.dp,
+                    iconSize = 28.dp,
+                    isTransport = true,
                     onClick = { skipNext() }
                 )
 
-                GlassIconButton(
+                ConsoleIconButton(
                     icon = if (repeatMode == 2) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     contentDescription = "Repetir",
                     active = repeatMode > 0,
-                    size = 44.dp,
-                    iconSize = 20.dp,
+                    size = 40.dp,
+                    iconSize = 19.dp,
                     onClick = { repeatMode = (repeatMode + 1) % 3 }
                 )
             }
@@ -363,50 +376,136 @@ fun AuraGlassPlayerScreen(coreReady: Boolean, precisionBits: Int) {
 }
 
 @Composable
-private fun GlassArtworkCard(isPlaying: Boolean) {
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.02f else 0.98f,
-        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
-        label = "glassCardScale"
+private fun UltraPrecisionScrubber(
+    progress: Float,
+    onProgressChange: (Float) -> Unit
+) {
+    var isDragging by remember { mutableStateOf(false) }
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (isDragging) 6.dp else 3.5.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "scrubberHeight"
+    )
+    val thumbRadius by animateDpAsState(
+        targetValue = if (isDragging) 7.dp else 4.5.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "scrubberThumb"
     )
 
     Box(
         modifier = Modifier
-            .size(272.dp)
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val newProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onProgressChange(newProgress)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { isDragging = true },
+                    onDragEnd = { isDragging = false },
+                    onDragCancel = { isDragging = false },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val newProgress = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onProgressChange(newProgress)
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val h = trackHeight.toPx()
+            val yCenter = size.height / 2f
+            val activeWidth = size.width * progress.coerceIn(0f, 1f)
+
+            // Pista base translúcida
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.12f),
+                topLeft = Offset(0f, yCenter - h / 2f),
+                size = Size(size.width, h),
+                cornerRadius = CornerRadius(h / 2f, h / 2f)
+            )
+
+            // Pista activa con degradado fino
+            if (activeWidth > 0f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            AccentIce.copy(alpha = 0.65f),
+                            TextPrimary
+                        )
+                    ),
+                    topLeft = Offset(0f, yCenter - h / 2f),
+                    size = Size(activeWidth, h),
+                    cornerRadius = CornerRadius(h / 2f, h / 2f)
+                )
+            }
+
+            // Halo difuminado en el punto de lectura
+            drawCircle(
+                color = AccentIce.copy(alpha = if (isDragging) 0.32f else 0.16f),
+                radius = thumbRadius.toPx() * 2.1f,
+                center = Offset(activeWidth, yCenter)
+            )
+
+            // Punto de posición minimalista
+            drawCircle(
+                color = TextPrimary,
+                radius = thumbRadius.toPx(),
+                center = Offset(activeWidth, yCenter)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmokedGlassArtwork(isPlaying: Boolean) {
+    val cardScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.015f else 0.985f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "artworkScale"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(274.dp)
             .scale(cardScale)
             .shadow(
                 elevation = if (isPlaying) 28.dp else 14.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = AmbientSlateBlue.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(30.dp),
+                ambientColor = AmbientMidnight.copy(alpha = 0.5f),
                 spotColor = Color.Black
             )
-            .clip(RoundedCornerShape(28.dp))
+            .clip(RoundedCornerShape(30.dp))
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.10f),
-                        Color.White.copy(alpha = 0.03f)
+                        Color.White.copy(alpha = 0.09f),
+                        Color.White.copy(alpha = 0.025f)
                     )
                 )
             )
             .border(
                 width = 1.dp,
                 brush = Brush.verticalGradient(
-                    colors = listOf(GlassStrokeTop, GlassStrokeBottom)
+                    colors = listOf(GlassBorderTop, GlassBorderBottom)
                 ),
-                shape = RoundedCornerShape(28.dp)
+                shape = RoundedCornerShape(30.dp)
             ),
         contentAlignment = Alignment.Center
     ) {
-        // Reflejo interno suave
         Box(
             modifier = Modifier
-                .size(160.dp)
+                .size(164.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            SoftIceAccent.copy(alpha = if (isPlaying) 0.14f else 0.06f),
+                            AccentIce.copy(alpha = if (isPlaying) 0.13f else 0.05f),
                             Color.Transparent
                         )
                     )
@@ -416,15 +515,15 @@ private fun GlassArtworkCard(isPlaying: Boolean) {
             Icon(
                 imageVector = Icons.Rounded.Album,
                 contentDescription = null,
-                tint = PlatinumAccent.copy(alpha = if (isPlaying) 0.85f else 0.45f),
-                modifier = Modifier.size(88.dp)
+                tint = TextPrimary.copy(alpha = if (isPlaying) 0.82f else 0.40f),
+                modifier = Modifier.size(84.dp)
             )
         }
     }
 }
 
 @Composable
-private fun GlassPlayButton(
+private fun ConsolePlayButton(
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
@@ -433,34 +532,40 @@ private fun GlassPlayButton(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
-        label = "glassPlayScale"
+        targetValue = if (isPressed) 0.93f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "consolePlayScale"
     )
 
     Box(
         modifier = Modifier
-            .size(78.dp)
+            .size(64.dp)
             .scale(scale)
-            .shadow(
-                elevation = if (isPlaying) 22.dp else 12.dp,
-                shape = CircleShape,
-                ambientColor = SoftIceAccent.copy(alpha = 0.35f),
-                spotColor = Color.Black
-            )
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(22.dp))
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFFF8FAFC),
-                        Color(0xFFCBD5E1)
-                    )
+                    colors = if (isPlaying) {
+                        listOf(
+                            AccentIce.copy(alpha = 0.28f),
+                            AccentIce.copy(alpha = 0.14f)
+                        )
+                    } else {
+                        listOf(
+                            Color.White.copy(alpha = 0.20f),
+                            Color.White.copy(alpha = 0.09f)
+                        )
+                    }
                 )
             )
             .border(
                 width = 1.dp,
-                color = Color.White.copy(alpha = 0.75f),
-                shape = CircleShape
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        if (isPlaying) AccentIce.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.35f),
+                        Color.White.copy(alpha = 0.08f)
+                    )
+                ),
+                shape = RoundedCornerShape(22.dp)
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -474,75 +579,20 @@ private fun GlassPlayButton(
         Icon(
             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-            tint = BgObsidian,
-            modifier = Modifier.size(38.dp)
+            tint = if (isPlaying) AccentIce else TextPrimary,
+            modifier = Modifier.size(34.dp)
         )
     }
 }
 
 @Composable
-private fun GlassTransportButton(
-    icon: ImageVector,
-    contentDescription: String,
-    size: Dp,
-    iconSize: Dp,
-    onClick: () -> Unit
-) {
-    val haptics = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-        label = "glassTransportScale"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(size)
-            .scale(scale)
-            .clip(CircleShape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        if (isPressed) Color.White.copy(alpha = 0.14f) else GlassFillTop,
-                        GlassFillBottom
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(GlassStrokeTop, GlassStrokeBottom)
-                ),
-                shape = CircleShape
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (isPressed) SoftIceAccent else TextPrimary,
-            modifier = Modifier.size(iconSize)
-        )
-    }
-}
-
-@Composable
-private fun GlassIconButton(
+private fun ConsoleIconButton(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
     size: Dp,
     iconSize: Dp,
+    isTransport: Boolean = false,
     onClick: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -550,39 +600,31 @@ private fun GlassIconButton(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-        label = "glassIconScale"
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+        label = "consoleIconScale"
     )
 
     val tint by animateColorAsState(
-        targetValue = if (active) SoftIceAccent else TextSecondary,
-        animationSpec = tween(durationMillis = 180),
-        label = "glassIconTint"
+        targetValue = when {
+            active -> AccentIce
+            isPressed -> AccentIce
+            isTransport -> TextPrimary.copy(alpha = 0.92f)
+            else -> TextMuted
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "consoleIconTint"
     )
 
     Box(
         modifier = Modifier
             .size(size)
             .scale(scale)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(16.dp))
             .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        if (active) SoftIceAccent.copy(alpha = 0.16f) else GlassFillTop,
-                        GlassFillBottom
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        if (active) SoftIceAccent.copy(alpha = 0.45f) else GlassStrokeTop,
-                        GlassStrokeBottom
-                    )
-                ),
-                shape = CircleShape
+                if (active) AccentIce.copy(alpha = 0.12f)
+                else if (isPressed) Color.White.copy(alpha = 0.08f)
+                else Color.Transparent
             )
             .clickable(
                 interactionSource = interactionSource,
