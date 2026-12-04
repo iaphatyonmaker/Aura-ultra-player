@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import com.aura.ultraplayer.AudioBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -521,7 +522,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     val sampleRateKhzText = remember(sampleRateHz) {
         if (sampleRateHz > 0) {
-            String.format(Locale.US, "%.1f kHz", sampleRateHz / 1000.0)
+            val khz = sampleRateHz.toDouble() / 1000.0
+            String.format(Locale.US, "%.1f kHz", khz)
         } else {
             "--.- kHz"
         }
