@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -366,17 +367,23 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
-        val track = targetQueue[idx]
-        if (track.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, track.folderUri))) {
+        val rawTrack = targetQueue[idx]
+        if (rawTrack.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, rawTrack.folderUri))) {
             return
+        }
+        val trackWithArt = if (rawTrack.artwork != null) {
+            rawTrack
+        } else {
+            val freshMeta = extractTrackMetadata(context, rawTrack.uri, rawTrack.fileName)
+            rawTrack.copy(artwork = freshMeta.artwork)
         }
         queue = targetQueue
         currentIndex = idx
-        currentTrack = track
+        currentTrack = trackWithArt
         progress = 0f
         elapsedSeconds = 0.0
 
-        val loaded = loadTrackInRust(context, track.uri)
+        val loaded = loadTrackInRust(context, trackWithArt.uri)
         if (loaded) {
             AudioBridge.nativeSetGain(dspGain.toDouble())
             for (i in eqGainsDb.indices) {
@@ -384,7 +391,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            trackFormat = detectAudioFormat(context, track.uri, track.fileName)
+            trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
             durationSeconds = 0.0
@@ -1292,4 +1299,680 @@ private fun CollapsedHomeWithPillPlayer(
     onPlayTrackList: (List<LibraryTrack>, Int) -> Unit,
     onPickFolder: () -> Unit,
     onOpenEqSection: () -> Unit,
-    onToggle
+    onTogglePlay: () -> Unit,
+    onSkipNext: () -> Unit,
+    onExpand: () -> Unit
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var showTopMenu by remember { mutableStateOf(false) }
+
+    val filteredTracks = remember(tracks, searchQuery, selectedCategoryFilter) {
+        val byCategory = if (selectedCategoryFilter != null) {
+            val (sec, catName) = selectedCategoryFilter
+            tracks.filter { track ->
+                when (sec) {
+                    LibrarySection.ARTISTS -> (track.artist.ifBlank { "Artista desconocido" }) == catName
+                    LibrarySection.ALBUMS -> (track.album.ifBlank { "Álbum desconocido" }) == catName
+                    LibrarySection.GENRE -> (track.genre.ifBlank { "Sin género" }) == catName
+                    LibrarySection.YEARS -> (track.year.ifBlank { "Sin año" }) == catName
+                    LibrarySection.FOLDERS -> track.folderName == catName
+                    else -> true
+                }
+            }
+        } else {
+            tracks
+        }
+
+        if (searchQuery.isBlank()) {
+            byCategory
+        } else {
+            val q = searchQuery.trim().lowercase(Locale.getDefault())
+            byCategory.filter {
+                it.title.lowercase(Locale.getDefault()).contains(q) ||
+                    it.artist.lowercase(Locale.getDefault()).contains(q) ||
+                    it.album.lowercase(Locale.getDefault()).contains(q)
+            }
+        }
+    }
+
+    val categories = remember(filteredTracks, activeSection, context) {
+        when (activeSection) {
+            LibrarySection.ARTISTS -> filteredTracks
+                .groupBy { it.artist.ifBlank { "Artista desconocido" } }
+                .map { (k, v) -> CategoryGroup(k, v) }
+                .sortedBy { it.name.lowercase(Locale.getDefault()) }
+            LibrarySection.ALBUMS -> filteredTracks
+                .groupBy { it.album.ifBlank { "Álbum desconocido" } }
+                .map { (k, v) -> CategoryGroup(k, v) }
+                .sortedBy { it.name.lowercase(Locale.getDefault()) }
+            LibrarySection.GENRE -> filteredTracks
+                .groupBy { it.genre.ifBlank { "Sin género" } }
+                .map { (k, v) -> CategoryGroup(k, v) }
+                .sortedBy { it.name.lowercase(Locale.getDefault()) }
+            LibrarySection.YEARS -> filteredTracks
+                .groupBy { it.year.ifBlank { "Sin año" } }
+                .map { (k, v) -> CategoryGroup(k, v) }
+                .sortedByDescending { it.name }
+            LibrarySection.FOLDERS -> allowedFolders
+                .filter { hasReadPermission(context, it) && (allowExternalStorage || !isExternalStorageUri(it)) }
+                .map { folderUri ->
+                    val folderLabel = getFolderDisplayName(context, folderUri)
+                    val matching = filteredTracks.filter { it.folderUri.toString() == folderUri.toString() }
+                    CategoryGroup(folderLabel, matching)
+                }
+            else -> emptyList()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ThreeDotsMenuButton(onClick = onOpenDrawer)
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .clickable { showSearchBar = !showSearchBar }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = "Buscar",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (searchQuery.isBlank()) "Buscar canciones o artistas" else searchQuery,
+                    color = if (searchQuery.isBlank()) TextSecondary else TextPrimary,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box {
+                CleanTouchBox(size = 40.dp, onClick = { showTopMenu = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = "Más opciones",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showTopMenu,
+                    onDismissRequest = { showTopMenu = false },
+                    modifier = Modifier.background(Color(0xFF1A1D26))
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Ecualizador", color = TextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.GraphicEq,
+                                contentDescription = null,
+                                tint = SoftAccent
+                            )
+                        },
+                        onClick = {
+                            showTopMenu = false
+                            onOpenEqSection()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Elegir carpetas", color = TextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = TextSecondary
+                            )
+                        },
+                        onClick = {
+                            showTopMenu = false
+                            onPickFolder()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Reescanear ahora", color = TextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                tint = TextSecondary
+                            )
+                        },
+                        onClick = {
+                            showTopMenu = false
+                            onRescanFolders()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Ordenar (${sortOrder.label})", color = TextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Sort,
+                                contentDescription = null,
+                                tint = TextSecondary
+                            )
+                        },
+                        onClick = {
+                            showTopMenu = false
+                            onCycleSortOrder()
+                        }
+                    )
+                }
+            }
+        }
+
+        if (showSearchBar) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Escribe título, artista o álbum...", color = TextSecondary) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = SoftAccent,
+                    unfocusedBorderColor = SubtleBorder
+                )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 18.dp)
+        ) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val heading = selectedCategoryFilter?.second ?: activeSection.title
+                Text(
+                    text = heading,
+                    color = TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selectedCategoryFilter != null) {
+                    Text(
+                        text = "Volver",
+                        color = SoftAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { onClearCategoryFilter() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                } else if (activeSection == LibrarySection.ALL_SONGS) {
+                    Text(
+                        text = "${filteredTracks.size} pistas",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (activeSection == LibrarySection.AUDIO_STUDIO) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Equalizer5BandCard(
+                        gainsDb = eqGainsDb,
+                        onBandChange = onEqBandChange,
+                        onReset = onResetEq
+                    )
+                    DspGainControlBar(
+                        gain = dspGain,
+                        onGainChange = onDspGainChange
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Memoria externa / tarjeta SD",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (allowExternalStorage) {
+                                    "Permitida solo en carpetas con acceso concedido"
+                                } else {
+                                    "Bloqueada: no se mezclan pistas externas sin permiso"
+                                },
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = allowExternalStorage,
+                            onCheckedChange = onToggleExternalStorage
+                        )
+                    }
+                }
+            } else if (isScanning && filteredTracks.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Escaneando carpetas permitidas...",
+                        color = TextSecondary,
+                        fontSize = 14.sp
+                    )
+                }
+            } else if (activeSection == LibrarySection.FOLDERS && selectedCategoryFilter == null) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp)
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Incluir memoria externa / SD",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (allowExternalStorage) {
+                                        "Solo se leen carpetas autorizadas por ti"
+                                    } else {
+                                        "Oculta pistas de memoria externa sin permiso"
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Switch(
+                                checked = allowExternalStorage,
+                                onCheckedChange = onToggleExternalStorage
+                            )
+                        }
+                    }
+
+                    item {
+                        Button(
+                            onClick = onPickFolder,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Agregar carpeta de música")
+                        }
+                    }
+
+                    items(allowedFolders, key = { it.toString() }) { folderUri ->
+                        val folderName = getFolderDisplayName(context, folderUri)
+                        val external = isExternalStorageUri(folderUri)
+                        val permitted = hasReadPermission(context, folderUri) && (allowExternalStorage || !external)
+                        val countInFolder = tracks.count { it.folderUri.toString() == folderUri.toString() }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                                .clickable(enabled = permitted) {
+                                    onSelectCategoryFilter(LibrarySection.FOLDERS, folderName)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = if (permitted) SoftAccent else TextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folderName,
+                                    color = if (permitted) TextPrimary else TextSecondary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (!permitted) {
+                                        "Sin permiso para memoria externa o acceso revocado"
+                                    } else {
+                                        "$countInFolder canciones • ${if (external) "Memoria externa" else "Almacenamiento interno"}"
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(onClick = { onRemoveFolder(folderUri) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Quitar carpeta",
+                                    tint = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (selectedCategoryFilter == null && activeSection in setOf(
+                    LibrarySection.ARTISTS,
+                    LibrarySection.ALBUMS,
+                    LibrarySection.GENRE,
+                    LibrarySection.YEARS
+                )
+            ) {
+                if (categories.isEmpty()) {
+                    EmptyLibraryPlaceholder(
+                        message = "No hay elementos en ${activeSection.title.lowercase(Locale.getDefault())}. Elige una carpeta primero.",
+                        onPickFolder = onPickFolder
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 14.dp)
+                    ) {
+                        items(categories, key = { it.name }) { cat ->
+                            val firstArt = cat.tracks.firstOrNull()?.artwork
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.05f))
+                                    .clickable { onSelectCategoryFilter(activeSection, cat.name) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White.copy(alpha = 0.08f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (firstArt != null) {
+                                        Image(
+                                            bitmap = firstArt,
+                                            contentDescription = cat.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Album,
+                                            contentDescription = null,
+                                            tint = SoftAccent,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cat.name,
+                                        color = TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${cat.tracks.size} canciones",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (filteredTracks.isEmpty()) {
+                    EmptyLibraryPlaceholder(
+                        message = "Toca aquí para elegir las carpetas que quieres escanear y reproducir",
+                        onPickFolder = onPickFolder
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        itemsIndexed(filteredTracks, key = { _, item -> item.uri.toString() }) { index, item ->
+                            val isCurrent = currentTrack?.uri?.toString() == item.uri.toString()
+                            val itemFormat = remember(item.uri, item.fileName) {
+                                detectAudioFormat(context, item.uri, item.fileName)
+                            }
+                            val detailText = remember(item, itemFormat) {
+                                val metaLine = listOf(item.artist, item.album)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                if (metaLine.isNotBlank()) {
+                                    "$metaLine • $itemFormat"
+                                } else {
+                                    "$itemFormat • 64-Bit Float"
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onPlayTrackList(filteredTracks, index) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isCurrent) Color.White.copy(alpha = 0.14f)
+                                            else Color.White.copy(alpha = 0.06f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (item.artwork != null) {
+                                        Image(
+                                            bitmap = item.artwork,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Album,
+                                            contentDescription = null,
+                                            tint = if (isCurrent) SoftAccent else TextSecondary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        color = if (isCurrent) SoftAccent else TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = detailText,
+                                        color = TextSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Opciones de pista",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SwayFloatingPillMiniPlayer(
+            trackName = currentTrackName,
+            subtitle = currentSubtitle,
+            artwork = currentTrack?.artwork,
+            isPlaying = isPlaying,
+            onTogglePlay = onTogglePlay,
+            onSkipNext = onSkipNext,
+            onExpand = onExpand
+        )
+    }
+}
+
+@Composable
+private fun EmptyLibraryPlaceholder(
+    message: String,
+    onPickFolder: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable { onPickFolder() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                imageVector = Icons.Outlined.FolderOpen,
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier.size(44.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = message,
+                color = TextSecondary,
+                fontSize = 14.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwayFloatingPillMiniPlayer(
+    trackName: String,
+    subtitle: String,
+    artwork: ImageBitmap?,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit,
+    onSkipNext: () -> Unit,
+    onExpand: () -> Unit
+) {
+    var dragUp by remember { mutableFloatStateOf(0f) }
+    var discRotation by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            delay(16L)
+            discRotation = (discRotation + 0.45f) % 360f
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp)
+            .shadow(
+                elevation = 18.dp,
+                shape = CircleShape,
+                ambientColor = Color.Black,
+                spotColor = Color.Black
+            )
+            .clip(CircleShape)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(PillGlassStart, PillGlassEnd)
+                )
+            )
+            .border(1.dp, SubtleBorder, CircleShape)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragUp = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragUp += dragAmount
+                        if (dragUp < -45f) onExpand()
+                    }
+                )
+            }
+            .clickable { onExpand() }
+            .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(Color(0xFF3B4358), Color(0xFF171A24))
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                .rotate(discRotation),
+            contentAlignment = Alignment.Center
+        ) {
+            if (artwork != null)
