@@ -42,8 +42,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -432,6 +434,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isNowPlayingExpanded by remember { mutableStateOf(false) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
+    val libraryListState = rememberLazyListState()
+    val categoryListState = rememberLazyListState()
 
     fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean, forceRescan: Boolean = true) {
         refreshPersistedReadUris()
@@ -681,6 +685,19 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
+    LaunchedEffect(visibleTracks) {
+        val toPrefetch = visibleTracks.take(80)
+        if (toPrefetch.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            for (track in toPrefetch) {
+                val key = artworkCacheKey(track.uri.toString(), 256)
+                if (ArtworkMemoryCache.get(key) != null) continue
+                val fromDisk = loadArtworkFromDisk(context, track.uri, maxDim = 256)
+                if (fromDisk != null) ArtworkMemoryCache.put(key, fromDisk)
+            }
+        }
+    }
+
     val currentTrackName = remember(currentTrack) {
         currentTrack?.title?.ifBlank { currentTrack?.fileName } ?: "Sin pista activa"
     }
@@ -786,7 +803,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         trackName = currentTrackName,
                         subtitle = currentSubtitle,
                         albumName = currentTrack?.album.orEmpty(),
-                        artwork = currentTrack?.let { rememberTrackArtwork(it, allowExtract = true) },
+                        artwork = currentTrack?.let { rememberTrackArtwork(it, allowExtract = true, maxDim = 512) },
                         audioSpecBadge = audioSpecBadge,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
@@ -823,6 +840,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     )
                 } else {
                     CollapsedHomeWithPillPlayer(
+                        songsListState = libraryListState,
+                        categoriesListState = categoryListState,
                         activeSection = activeSection,
                         selectedCategoryFilter = selectedCategoryFilter,
                         onClearCategoryFilter = { selectedCategoryFilter = null },
@@ -1448,6 +1467,8 @@ private fun DspGainControlBar(
 
 @Composable
 private fun CollapsedHomeWithPillPlayer(
+    songsListState: LazyListState,
+    categoriesListState: LazyListState,
     activeSection: LibrarySection,
     selectedCategoryFilter: Pair<LibrarySection, String>?,
     onClearCategoryFilter: () -> Unit,
@@ -1893,6 +1914,7 @@ private fun CollapsedHomeWithPillPlayer(
                     )
                 } else {
                     LazyColumn(
+                        state = categoriesListState,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 14.dp)
                     ) {
@@ -1963,6 +1985,7 @@ private fun CollapsedHomeWithPillPlayer(
                     )
                 } else {
                     LazyColumn(
+                        state = songsListState,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 12.dp)
                     ) {
@@ -2672,26 +2695,33 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
 }
 
 private object ArtworkMemoryCache {
-    private const val MAX_CACHED_COVERS = 36
+    private const val MAX_CACHED_COVERS = 100
     private val lru = object : LruCache<String, ImageBitmap>(MAX_CACHED_COVERS) {}
 
     fun get(key: String): ImageBitmap? = synchronized(lru) { lru.get(key) }
     fun put(key: String, value: ImageBitmap) = synchronized(lru) { lru.put(key, value) }
 }
 
+private fun artworkCacheKey(uri: String, maxDim: Int): String = "$uri@$maxDim"
+
 @Composable
-private fun rememberTrackArtwork(track: LibraryTrack, allowExtract: Boolean = false): ImageBitmap? {
+private fun rememberTrackArtwork(
+    track: LibraryTrack,
+    allowExtract: Boolean = false,
+    maxDim: Int = 256
+): ImageBitmap? {
     val context = LocalContext.current
-    var art by remember(track.uri) {
-        mutableStateOf(track.artwork ?: ArtworkMemoryCache.get(track.uri.toString()))
+    val cacheKey = artworkCacheKey(track.uri.toString(), maxDim)
+    var art by remember(track.uri, maxDim) {
+        mutableStateOf(track.artwork ?: ArtworkMemoryCache.get(cacheKey))
     }
-    LaunchedEffect(track.uri) {
+    LaunchedEffect(track.uri, maxDim) {
         if (art != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
-            ArtworkMemoryCache.get(track.uri.toString())?.let { return@withContext it }
-            val fromDisk = loadArtworkFromDisk(context, track.uri)
+            ArtworkMemoryCache.get(cacheKey)?.let { return@withContext it }
+            val fromDisk = loadArtworkFromDisk(context, track.uri, maxDim = maxDim)
             if (fromDisk != null) {
-                ArtworkMemoryCache.put(track.uri.toString(), fromDisk)
+                ArtworkMemoryCache.put(cacheKey, fromDisk)
                 return@withContext fromDisk
             }
             if (allowExtract) extractTrackMetadata(context, track.uri, track.fileName).artwork else null
