@@ -82,11 +82,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -2374,7 +2379,15 @@ private suspend fun scanAllowedFolders(
     folders: List<Uri>,
     allowExternalStorage: Boolean
 ): List<LibraryTrack> = withContext(Dispatchers.IO) {
-    val result = mutableListOf<LibraryTrack>()
+    data class FoundFile(
+        val uri: Uri,
+        val folderUri: Uri,
+        val folderName: String,
+        val isExternal: Boolean,
+        val fileName: String
+    )
+
+    val found = mutableListOf<FoundFile>()
     val seenUris = mutableSetOf<String>()
 
     fun walkDocument(doc: DocumentFile, folderUri: Uri, folderName: String, isExternal: Boolean) {
@@ -2390,22 +2403,7 @@ private suspend fun scanAllowedFolders(
             if (ext in AudioExtensions || mime.startsWith("audio/")) {
                 val uriStr = doc.uri.toString()
                 if (seenUris.add(uriStr)) {
-                    val meta = extractTrackMetadata(context, doc.uri, fileName)
-                    result.add(
-                        LibraryTrack(
-                            uri = doc.uri,
-                            folderUri = folderUri,
-                            folderName = folderName,
-                            isExternalStorage = isExternal,
-                            fileName = fileName,
-                            title = meta.title,
-                            artist = meta.artist,
-                            album = meta.album,
-                            genre = meta.genre,
-                            year = meta.year,
-                            artwork = meta.artwork
-                        )
-                    )
+                    found.add(FoundFile(doc.uri, folderUri, folderName, isExternal, fileName))
                 }
             }
         }
@@ -2421,7 +2419,32 @@ private suspend fun scanAllowedFolders(
             walkDocument(tree, folderUri, folderName, isExternal)
         }
     }
-    result
+
+    val parallelism = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+    val permits = Semaphore(permits = parallelism)
+
+    coroutineScope {
+        found.map { f ->
+            async(Dispatchers.IO) {
+                permits.withPermit {
+                    val meta = extractTrackMetadata(context, f.uri, f.fileName)
+                    LibraryTrack(
+                        uri = f.uri,
+                        folderUri = f.folderUri,
+                        folderName = f.folderName,
+                        isExternalStorage = f.isExternal,
+                        fileName = f.fileName,
+                        title = meta.title,
+                        artist = meta.artist,
+                        album = meta.album,
+                        genre = meta.genre,
+                        year = meta.year,
+                        artwork = meta.artwork
+                    )
+                }
+            }
+        }.awaitAll()
+    }
 }
 
 private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: String): TrackMetadata {
@@ -2447,9 +2470,7 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
             ?.take(4)
             ?: ""
         val pictureBytes = retriever.embeddedPicture
-        val bitmap = pictureBytes?.let { bytes ->
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }
+        val bitmap = pictureBytes?.let { bytes -> decodeScaledBitmap(bytes) }
         TrackMetadata(
             title = title,
             artist = artist,
@@ -2472,6 +2493,18 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
             retriever.release()
         } catch (_: Exception) {}
     }
+}
+
+private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 512): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var inSampleSize = 1
+    while (bounds.outWidth / (inSampleSize * 2) >= maxDim && bounds.outHeight / (inSampleSize * 2) >= maxDim) {
+        inSampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
 }
 
 private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): String {
