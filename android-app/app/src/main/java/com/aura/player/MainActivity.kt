@@ -178,9 +178,6 @@ private object BackgroundLibraryManager {
             val cached = loadCachedTracks(appContext)
             if (cached.isNotEmpty()) {
                 _tracks.value = cached
-                if (folders.isNotEmpty() && scanJob?.isActive != true) {
-                    startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = false)
-                }
                 return
             }
         }
