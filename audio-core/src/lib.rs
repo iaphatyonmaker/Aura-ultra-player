@@ -100,6 +100,9 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     };
 
     if ctrl.engine.is_none() || ctrl.active_sample_rate != new_player.track_info.sample_rate {
+        if let Ok(mut player_guard) = ctrl.state.player.lock() {
+            *player_guard = None;
+        }
         if let Some(mut old_engine) = ctrl.engine.take() {
             old_engine.stop();
         }

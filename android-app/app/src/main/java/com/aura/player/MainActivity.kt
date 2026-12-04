@@ -686,15 +686,23 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     LaunchedEffect(visibleTracks) {
-        val toPrefetch = visibleTracks.take(80)
+        val toPrefetch = visibleTracks.take(100)
         if (toPrefetch.isEmpty()) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            for (track in toPrefetch) {
-                val key = artworkCacheKey(track.uri.toString(), 256)
-                if (ArtworkMemoryCache.get(key) != null) continue
-                val fromDisk = loadArtworkFromDisk(context, track.uri, maxDim = 256)
-                if (fromDisk != null) ArtworkMemoryCache.put(key, fromDisk)
-            }
+        val parallelism = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+        val permits = Semaphore(permits = parallelism)
+        coroutineScope {
+            toPrefetch.map { track ->
+                async(Dispatchers.IO) {
+                    permits.withPermit {
+                        val key = artworkCacheKey(track.uri.toString(), 256)
+                        if (ArtworkMemoryCache.get(key) == null) {
+                            loadArtworkFromDisk(context, track.uri, maxDim = 256)?.let {
+                                ArtworkMemoryCache.put(key, it)
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
         }
     }
 

@@ -101,6 +101,8 @@ impl SymphoniaRingPlayer {
 
         let worker = thread::spawn(move || {
             let mut interleaved_f64: Vec<f64> = Vec::with_capacity(8192);
+            let fade_frames = ((sample_rate as f64) * 0.01).round() as usize;
+            let mut fade_applied: usize = 0;
 
             while !thread_stop.load(Ordering::Relaxed) {
                 let req_bits = thread_seek.swap(NO_SEEK_SENTINEL, Ordering::AcqRel);
@@ -121,6 +123,7 @@ impl SymphoniaRingPlayer {
                         .is_ok()
                     {
                         decoder.reset();
+                        fade_applied = 0;
                     }
                 }
 
@@ -155,6 +158,22 @@ impl SymphoniaRingPlayer {
 
                 interleaved_f64.clear();
                 append_audio_buffer_f64(&decoded, &mut interleaved_f64);
+
+                if fade_applied < fade_frames {
+                    let frame_channels = channels.max(1);
+                    let packet_frames = interleaved_f64.len() / frame_channels;
+                    for frame in 0..packet_frames {
+                        let idx = fade_applied + frame;
+                        if idx >= fade_frames {
+                            break;
+                        }
+                        let g = idx as f64 / fade_frames as f64;
+                        for ch in 0..frame_channels {
+                            interleaved_f64[frame * frame_channels + ch] *= g;
+                        }
+                    }
+                    fade_applied += packet_frames;
+                }
 
                 let mut offset = 0;
                 while offset < interleaved_f64.len() && !thread_stop.load(Ordering::Relaxed) {
