@@ -25,12 +25,11 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        val message: String = try {
-            val ok = AudioBridge.nativeInit()
-            val bits = if (ok) AudioBridge.nativeGetPrecisionBits() else 0
-            "Motor de audio: ${if (ok) "ACTIVO ($bits-bit)" else "Cargado en modo seguro"}"
+        val statusText: String = try {
+            System.loadLibrary("aura_audio_core")
+            "Motor nativo libaura_audio_core.so cargado correctamente"
         } catch (t: Throwable) {
-            "Error capturado al iniciar motor:\n${t.javaClass.simpleName}: ${t.message}"
+            "Interfaz activa (aviso motor: ${t.javaClass.simpleName}: ${t.message})"
         }
 
         val statusView = TextView(this).apply {
@@ -38,7 +37,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#A8B3C7"))
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 0)
-            text = message
+            text = statusText
         }
 
         root.addView(titleView)
