@@ -1,4 +1,4 @@
-package com.aura.ultraplayer
+package com.aura.player
 
 import android.app.Activity
 import android.graphics.Color
@@ -25,19 +25,20 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
+        val message: String = try {
+            val ok = AudioBridge.nativeInit()
+            val bits = if (ok) AudioBridge.nativeGetPrecisionBits() else 0
+            "Motor de audio: ${if (ok) "ACTIVO ($bits-bit)" else "Cargado en modo seguro"}"
+        } catch (t: Throwable) {
+            "Error capturado al iniciar motor:\n${t.javaClass.simpleName}: ${t.message}"
+        }
+
         val statusView = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.parseColor("#A8B3C7"))
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 0)
-            text = try {
-                val ok = AudioBridge.nativeInit()
-                val bits = if (ok) AudioBridge.nativeGetPrecisionBits() else 0
-                "Motor de audio: ${if (ok) "ACTIVO ($bits-bit)" else "Cargado en modo seguro"}"
-            } catch (t: Throwable) {
-                "Error capturado al iniciar motor:
-${t.javaClass.simpleName}: ${t.message}"
-            }
+            text = message
         }
 
         root.addView(titleView)
