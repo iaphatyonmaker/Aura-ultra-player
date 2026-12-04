@@ -1,4 +1,5 @@
 pub mod decoder;
+pub mod eq;
 pub mod output;
 
 use std::sync::{
@@ -46,7 +47,9 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
         let state_clone = Arc::clone(&ctrl.state);
         match OboeEngine::start(state_clone, None) {
             Ok(engine) => {
-                ctrl.active_sample_rate = engine.sample_rate.max(1) as u32;
+                let sr = engine.sample_rate.max(1) as u32;
+                ctrl.active_sample_rate = sr;
+                ctrl.state.eq_params.set_sample_rate(sr);
                 ctrl.engine = Some(engine);
             }
             Err(_) => return JNI_FALSE,
@@ -102,7 +105,9 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
         }
         let state_clone = Arc::clone(&ctrl.state);
         if let Ok(new_engine) = OboeEngine::start(state_clone, Some(track_rate)) {
-            ctrl.active_sample_rate = new_engine.sample_rate.max(1) as u32;
+            let sr = new_engine.sample_rate.max(1) as u32;
+            ctrl.active_sample_rate = sr;
+            ctrl.state.eq_params.set_sample_rate(sr);
             ctrl.engine = Some(new_engine);
         }
     }
@@ -147,6 +152,31 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetGain(
 ) {
     if let Ok(ctrl) = get_controller().lock() {
         ctrl.state.set_gain(gain);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetEqBand(
+    _env: JNIEnv,
+    _class: JClass,
+    band: jint,
+    gain_db: jdouble,
+) {
+    if band < 0 {
+        return;
+    }
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.eq_params.set_band_gain_db(band as usize, gain_db);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeResetEq(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.eq_params.reset_all();
     }
 }
 
