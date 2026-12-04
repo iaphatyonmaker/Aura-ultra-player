@@ -10,7 +10,7 @@
     <application
         android:label="Aura Ultra Player"
         android:allowBackup="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
             android:exported="true"

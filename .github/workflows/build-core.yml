@@ -34,7 +34,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Aceptar licencias Android SDK y compilar APK Debug
+      - name: Aceptar licencias Android SDK y compilar APK Release
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -42,11 +42,11 @@ jobs:
       - run: |
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           cd android-app
-          gradle assembleDebug
+          gradle assembleRelease
 
       - name: Subir APK instalable
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Aura-Ultra-Player-arm64
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          path: android-app/app/build/outputs/apk/release/app-release.apk

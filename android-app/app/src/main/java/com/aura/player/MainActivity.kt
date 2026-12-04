@@ -279,11 +279,86 @@ private object BackgroundLibraryManager {
     }
 }
 
+private data class SavedPlayback(
+    val queueUris: List<String>,
+    val index: Int,
+    val elapsed: Double,
+    val duration: Double
+)
+
+private fun savePlaybackState(context: Context) {
+    try {
+        if (PlaybackStateHolder.queueUris.isEmpty() || PlaybackStateHolder.index !in PlaybackStateHolder.queueUris.indices) return
+        val obj = JSONObject().apply {
+            put("queue", JSONArray(PlaybackStateHolder.queueUris))
+            put("index", PlaybackStateHolder.index)
+            put("elapsed", PlaybackStateHolder.elapsed)
+            put("duration", PlaybackStateHolder.duration)
+        }
+        context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("last_playback_v1", obj.toString())
+            .apply()
+    } catch (_: Exception) {
+    }
+}
+
+private fun loadPlaybackState(context: Context): SavedPlayback? {
+    return try {
+        val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString("last_playback_v1", null) ?: return null
+        val obj = JSONObject(raw)
+        val arr = obj.optJSONArray("queue") ?: return null
+        val queueUris = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            queueUris.add(arr.getString(i))
+        }
+        SavedPlayback(
+            queueUris = queueUris,
+            index = obj.optInt("index", -1),
+            elapsed = obj.optDouble("elapsed", 0.0),
+            duration = obj.optDouble("duration", 0.0)
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private object PlaybackStateHolder {
+    @Volatile
+    var queueUris: List<String> = emptyList()
+
+    @Volatile
+    var index: Int = -1
+
+    @Volatile
+    var elapsed: Double = 0.0
+
+    @Volatile
+    var duration: Double = 0.0
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val coreReady = AudioBridge.nativeInit()
-        val precisionBits = if (coreReady) AudioBridge.nativeGetPrecisionBits() else 0
+        var coreReady by mutableStateOf(false)
+        var precisionBits by mutableIntStateOf(0)
+        Thread {
+            val ok = try {
+                AudioBridge.nativeInit()
+            } catch (_: Throwable) {
+                false
+            }
+            val bits = if (ok) {
+                try {
+                    AudioBridge.nativeGetPrecisionBits()
+                } catch (_: Throwable) {
+                    0
+                }
+            } else 0
+            coreReady = ok
+            precisionBits = bits
+        }.start()
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -293,6 +368,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        savePlaybackState(applicationContext)
     }
 }
 
@@ -355,6 +435,35 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         BackgroundLibraryManager.ensureLoaded(context, validFolders, allowExternalStorage)
     }
 
+    var playbackRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(allScannedTracks) {
+        if (playbackRestored || allScannedTracks.isEmpty()) return@LaunchedEffect
+        playbackRestored = true
+        val saved = loadPlaybackState(context) ?: return@LaunchedEffect
+        val byUri = allScannedTracks.associateBy { it.uri.toString() }
+        val restoredQueue = saved.queueUris.mapNotNull { byUri[it] }
+        if (restoredQueue.isEmpty() || saved.index !in restoredQueue.indices) return@LaunchedEffect
+        val track = restoredQueue[saved.index]
+        queue = restoredQueue
+        currentIndex = saved.index
+        currentTrack = track
+        elapsedSeconds = saved.elapsed
+        durationSeconds = saved.duration
+        progress = if (saved.duration > 0.0) {
+            (saved.elapsed / saved.duration).toFloat().coerceIn(0f, 1f)
+        } else 0f
+        PlaybackStateHolder.queueUris = saved.queueUris
+        PlaybackStateHolder.index = saved.index
+        PlaybackStateHolder.elapsed = saved.elapsed
+        PlaybackStateHolder.duration = saved.duration
+        withContext(Dispatchers.IO) {
+            val loaded = loadTrackInRust(context, track.uri)
+            if (loaded) {
+                AudioBridge.nativeSeekToSeconds(saved.elapsed)
+            }
+        }
+    }
+
     fun updateDspGain(newGain: Float) {
         val clamped = newGain.coerceIn(0f, 1.5f)
         dspGain = clamped
@@ -395,6 +504,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         queue = targetQueue
         currentIndex = idx
         currentTrack = trackWithArt
+        PlaybackStateHolder.queueUris = targetQueue.map { it.uri.toString() }
+        PlaybackStateHolder.index = idx
         progress = 0f
         elapsedSeconds = 0.0
 
@@ -453,6 +564,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 durationSeconds = realDur
             }
             elapsedSeconds = realPos
+            PlaybackStateHolder.elapsed = realPos
+            if (realDur > 0.0) {
+                PlaybackStateHolder.duration = realDur
+            }
             if (durationSeconds > 0.0) {
                 progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
                 if (realPos >= durationSeconds - 0.15 && queue.isNotEmpty()) {
