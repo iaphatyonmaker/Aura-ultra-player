@@ -606,7 +606,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
             if (durationSeconds > 0.0) {
                 progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
-                if (realPos >= durationSeconds - 0.15 && queue.isNotEmpty()) {
+                if (realPos >= durationSeconds - 0.05 && queue.isNotEmpty()) {
                     when (repeatMode) {
                         2 -> {
                             AudioBridge.nativeSeekToSeconds(0.0)

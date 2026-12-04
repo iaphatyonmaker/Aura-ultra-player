@@ -129,7 +129,7 @@ impl SymphoniaRingPlayer {
                     Err(SymphoniaError::IoError(ref err))
                         if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                     {
-                        thread::sleep(Duration::from_millis(20));
+                        thread::sleep(Duration::from_millis(100));
                         continue;
                     }
                     Err(SymphoniaError::ResetRequired) => {
