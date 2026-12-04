@@ -1,21 +1,53 @@
 package com.aura.ultraplayer
 
 object AudioBridge {
+    @Volatile
+    private var libraryLoaded: Boolean = false
+
     init {
-        System.loadLibrary("aura_audio_core")
+        libraryLoaded = try {
+            System.loadLibrary("aura_audio_core")
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
+    fun isNativeLibraryLoaded(): Boolean = libraryLoaded
+
+    @JvmStatic
     external fun nativeInit(): Boolean
+
+    @JvmStatic
     external fun nativeGetPrecisionBits(): Int
-    external fun nativeTestDspGain(sample: Double, gain: Double): Double
+
+    @JvmStatic
     external fun nativeLoadFile(path: String): Boolean
+
+    @JvmStatic
     external fun nativePlay()
+
+    @JvmStatic
     external fun nativePause()
-    external fun nativeSetGain(gain: Double)
-    external fun nativeSetEqBand(band: Int, gainDb: Double)
-    external fun nativeResetEq()
-    external fun nativeGetSampleRate(): Int
-    external fun nativeGetPositionSeconds(): Double
-    external fun nativeGetDurationSeconds(): Double
+
+    @JvmStatic
     external fun nativeSeekToSeconds(seconds: Double)
+
+    @JvmStatic
+    external fun nativeGetPositionSeconds(): Double
+
+    @JvmStatic
+    external fun nativeGetDurationSeconds(): Double
+
+    @JvmStatic
+    external fun nativeGetSampleRate(): Int
+
+    @JvmStatic
+    external fun nativeSetGain(gain: Double)
+
+    @JvmStatic
+    external fun nativeSetEqBand(band: Int, gainDb: Double)
+
+    @JvmStatic
+    external fun nativeResetEq()
 }
