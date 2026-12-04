@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.collection.LruCache
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -267,7 +268,7 @@ private object BackgroundLibraryManager {
                         album = obj.optString("album", ""),
                         genre = obj.optString("genre", ""),
                         year = obj.optString("year", ""),
-                        artwork = loadArtworkFromDisk(context, uri)
+                        artwork = null
                     )
                 )
             }
@@ -390,12 +391,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         if (rawTrack.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, rawTrack.folderUri))) {
             return
         }
-        val trackWithArt = if (rawTrack.artwork != null) {
-            rawTrack
-        } else {
-            val freshMeta = extractTrackMetadata(context, rawTrack.uri, rawTrack.fileName)
-            rawTrack.copy(artwork = freshMeta.artwork)
-        }
+        val trackWithArt = rawTrack
         queue = targetQueue
         currentIndex = idx
         currentTrack = trackWithArt
@@ -632,7 +628,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         trackName = currentTrackName,
                         subtitle = currentSubtitle,
                         albumName = currentTrack?.album.orEmpty(),
-                        artwork = currentTrack?.artwork,
+                        artwork = currentTrack?.let { rememberTrackArtwork(it, allowExtract = true) },
                         audioSpecBadge = audioSpecBadge,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
@@ -1741,7 +1737,7 @@ private fun CollapsedHomeWithPillPlayer(
                         contentPadding = PaddingValues(bottom = 14.dp)
                     ) {
                         items(categories, key = { it.name }) { cat ->
-                            val firstArt = cat.tracks.firstOrNull()?.artwork
+                            val firstArt = cat.tracks.firstOrNull()?.let { rememberTrackArtwork(it) }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1843,9 +1839,10 @@ private fun CollapsedHomeWithPillPlayer(
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (item.artwork != null) {
+                                    val rowArt = rememberTrackArtwork(item)
+                                    if (rowArt != null) {
                                         Image(
-                                            bitmap = item.artwork,
+                                            bitmap = rowArt,
                                             contentDescription = item.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2503,6 +2500,36 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
     }
 }
 
+private object ArtworkMemoryCache {
+    private const val MAX_CACHED_COVERS = 36
+    private val lru = object : LruCache<String, ImageBitmap>(MAX_CACHED_COVERS) {}
+
+    fun get(key: String): ImageBitmap? = synchronized(lru) { lru.get(key) }
+    fun put(key: String, value: ImageBitmap) = synchronized(lru) { lru.put(key, value) }
+}
+
+@Composable
+private fun rememberTrackArtwork(track: LibraryTrack, allowExtract: Boolean = false): ImageBitmap? {
+    val context = LocalContext.current
+    var art by remember(track.uri) {
+        mutableStateOf(track.artwork ?: ArtworkMemoryCache.get(track.uri.toString()))
+    }
+    LaunchedEffect(track.uri) {
+        if (art != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            ArtworkMemoryCache.get(track.uri.toString())?.let { return@withContext it }
+            val fromDisk = loadArtworkFromDisk(context, track.uri)
+            if (fromDisk != null) {
+                ArtworkMemoryCache.put(track.uri.toString(), fromDisk)
+                return@withContext fromDisk
+            }
+            if (allowExtract) extractTrackMetadata(context, track.uri, track.fileName).artwork else null
+        }
+        if (loaded != null && art == null) art = loaded
+    }
+    return art
+}
+
 private fun artworkFileFor(context: Context, uri: Uri): File {
     val digest = MessageDigest.getInstance("MD5").digest(uri.toString().toByteArray())
     val name = digest.joinToString("") { "%02x".format(it) }
@@ -2521,10 +2548,19 @@ private fun saveArtworkToDisk(context: Context, uri: Uri, bitmap: ImageBitmap) {
     }
 }
 
-private fun loadArtworkFromDisk(context: Context, uri: Uri): ImageBitmap? {
+private fun loadArtworkFromDisk(context: Context, uri: Uri, maxDim: Int = 512): ImageBitmap? {
     return try {
         val file = artworkFileFor(context, uri)
-        if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
+        if (!file.exists()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var inSampleSize = 1
+        while (bounds.outWidth / (inSampleSize * 2) >= maxDim && bounds.outHeight / (inSampleSize * 2) >= maxDim) {
+            inSampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+        BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
     } catch (_: Exception) {
         null
     }
