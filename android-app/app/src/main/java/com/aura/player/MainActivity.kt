@@ -74,10 +74,18 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val BgDark = Color(0xFF0A0B0E)
 private val DrawerGlassBg = Color(0xFF141720).copy(alpha = 0.88f)
@@ -139,10 +147,120 @@ private data class CategoryGroup(
     val tracks: List<LibraryTrack>
 )
 
+private object BackgroundLibraryManager {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scanJob: Job? = null
+    private var initialized = false
+
+    private val _tracks = MutableStateFlow<List<LibraryTrack>>(emptyList())
+    val tracks: StateFlow<List<LibraryTrack>> = _tracks.asStateFlow()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    fun ensureLoaded(context: Context, folders: List<Uri>, allowExternalStorage: Boolean) {
+        val appContext = context.applicationContext
+        if (!initialized) {
+            initialized = true
+            val cached = loadCachedTracks(appContext)
+            if (cached.isNotEmpty()) {
+                _tracks.value = cached
+                if (folders.isNotEmpty() && scanJob?.isActive != true) {
+                    startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = false)
+                }
+                return
+            }
+        }
+        if (_tracks.value.isEmpty() && folders.isNotEmpty() && scanJob?.isActive != true) {
+            startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = true)
+        }
+    }
+
+    fun startBackgroundScan(
+        context: Context,
+        folders: List<Uri>,
+        allowExternalStorage: Boolean,
+        showFullBlockingSpinner: Boolean = _tracks.value.isEmpty()
+    ) {
+        val appContext = context.applicationContext
+        scanJob?.cancel()
+        if (folders.isEmpty()) {
+            _tracks.value = emptyList()
+            saveCachedTracks(appContext, emptyList())
+            _isScanning.value = false
+            return
+        }
+        scanJob = appScope.launch {
+            if (showFullBlockingSpinner) {
+                _isScanning.value = true
+            }
+            try {
+                val scanned = scanAllowedFolders(appContext, folders, allowExternalStorage)
+                _tracks.value = scanned
+                saveCachedTracks(appContext, scanned)
+            } finally {
+                _isScanning.value = false
+            }
+        }
+    }
+
+    private fun saveCachedTracks(context: Context, list: List<LibraryTrack>) {
+        val arr = JSONArray()
+        for (t in list) {
+            val obj = JSONObject().apply {
+                put("uri", t.uri.toString())
+                put("folderUri", t.folderUri.toString())
+                put("folderName", t.folderName)
+                put("isExternalStorage", t.isExternalStorage)
+                put("fileName", t.fileName)
+                put("title", t.title)
+                put("artist", t.artist)
+                put("album", t.album)
+                put("genre", t.genre)
+                put("year", t.year)
+            }
+            arr.put(obj)
+        }
+        val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putString("cached_library_tracks_v1", arr.toString()).apply()
+    }
+
+    private fun loadCachedTracks(context: Context): List<LibraryTrack> {
+        val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString("cached_library_tracks_v1", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val loaded = ArrayList<LibraryTrack>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val uri = Uri.parse(obj.getString("uri"))
+                val folderUri = Uri.parse(obj.getString("folderUri"))
+                loaded.add(
+                    LibraryTrack(
+                        uri = uri,
+                        folderUri = folderUri,
+                        folderName = obj.optString("folderName", "Carpeta"),
+                        isExternalStorage = obj.optBoolean("isExternalStorage", false),
+                        fileName = obj.optString("fileName", "Audio"),
+                        title = obj.optString("title", "Sin título"),
+                        artist = obj.optString("artist", ""),
+                        album = obj.optString("album", ""),
+                        genre = obj.optString("genre", ""),
+                        year = obj.optString("year", ""),
+                        artwork = null
+                    )
+                )
+            }
+            loaded
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val coreReady = AudioBridge.nativeInit()
         val precisionBits = if (coreReady) AudioBridge.nativeGetPrecisionBits() else 0
 
@@ -160,7 +278,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
@@ -176,9 +293,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isUserScrubbing by remember { mutableStateOf(false) }
 
     var allowedFolders by remember { mutableStateOf(loadSavedFolderUris(context)) }
-    var allowExternalStorage by remember { mutableStateOf(true) }
-    var allScannedTracks by remember { mutableStateOf(listOf<LibraryTrack>()) }
-    var isScanning by remember { mutableStateOf(false) }
+    var allowExternalStorage by remember { mutableStateOf(loadAllowExternalStorage(context)) }
+    val allScannedTracks by BackgroundLibraryManager.tracks.collectAsState()
+    val isScanning by BackgroundLibraryManager.isScanning.collectAsState()
     var sortOrder by remember { mutableStateOf(SortOrder.TITLE) }
     var selectedCategoryFilter by remember { mutableStateOf<Pair<LibrarySection, String>?>(null) }
 
@@ -189,22 +306,32 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
 
-    fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean) {
+    fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean, forceRescan: Boolean = true) {
         val validFolders = folders.filter { uri ->
             hasReadPermission(context, uri) && (externalAllowed || !isExternalStorageUri(uri))
         }
         allowedFolders = validFolders
         saveFolderUris(context, validFolders)
-
-        scope.launch {
-            isScanning = true
-            allScannedTracks = scanAllowedFolders(context, validFolders, externalAllowed)
-            isScanning = false
+        saveAllowExternalStorage(context, externalAllowed)
+        if (forceRescan) {
+            BackgroundLibraryManager.startBackgroundScan(
+                context = context,
+                folders = validFolders,
+                allowExternalStorage = externalAllowed,
+                showFullBlockingSpinner = allScannedTracks.isEmpty()
+            )
+        } else {
+            BackgroundLibraryManager.ensureLoaded(context, validFolders, externalAllowed)
         }
     }
 
     LaunchedEffect(Unit) {
-        refreshAllowedFoldersAndScan(allowedFolders, allowExternalStorage)
+        val validFolders = allowedFolders.filter { uri ->
+            hasReadPermission(context, uri) && (allowExternalStorage || !isExternalStorageUri(uri))
+        }
+        allowedFolders = validFolders
+        saveFolderUris(context, validFolders)
+        BackgroundLibraryManager.ensureLoaded(context, validFolders, allowExternalStorage)
     }
 
     fun updateDspGain(newGain: Float) {
@@ -240,12 +367,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
         val track = targetQueue[idx]
-
-        // Evita mezclar pistas de memoria externa si no se ha dado permiso o no se tiene acceso
         if (track.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, track.folderUri))) {
             return
         }
-
         queue = targetQueue
         currentIndex = idx
         currentTrack = track
@@ -283,19 +407,17 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         treeUri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
-                } catch (_: Exception) {
-                }
+                } catch (_: Exception) {}
             }
             val external = isExternalStorageUri(treeUri)
             val nextExternalAllowed = if (external) true else allowExternalStorage
             allowExternalStorage = nextExternalAllowed
-
             val updated = if (allowedFolders.any { it.toString() == treeUri.toString() }) {
                 allowedFolders
             } else {
                 allowedFolders + treeUri
             }
-            refreshAllowedFoldersAndScan(updated, nextExternalAllowed)
+            refreshAllowedFoldersAndScan(updated, nextExternalAllowed, forceRescan = true)
         }
     }
 
@@ -303,13 +425,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         while (isPlaying) {
             delay(150L)
             if (isUserScrubbing) continue
-
             val realPos = AudioBridge.nativeGetPositionSeconds()
             val realDur = AudioBridge.nativeGetDurationSeconds()
             if (realDur > 0.0) {
                 durationSeconds = realDur
             }
-
             elapsedSeconds = realPos
             if (durationSeconds > 0.0) {
                 progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
@@ -362,18 +482,21 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     val visibleTracks = remember(allScannedTracks, allowExternalStorage, sortOrder, context) {
         val permitted = allScannedTracks.filter { track ->
-            hasReadPermission(context, track.folderUri) &&
-                (allowExternalStorage || !track.isExternalStorage)
+            hasReadPermission(context, track.folderUri) && (allowExternalStorage || !track.isExternalStorage)
         }
         when (sortOrder) {
             SortOrder.TITLE -> permitted.sortedBy { it.title.lowercase(Locale.getDefault()) }
             SortOrder.ARTIST -> permitted.sortedWith(
-                compareBy({ it.artist.ifBlank { "Artista desconocido" }.lowercase(Locale.getDefault()) },
-                    { it.title.lowercase(Locale.getDefault()) })
+                compareBy(
+                    { it.artist.ifBlank { "Artista desconocido" }.lowercase(Locale.getDefault()) },
+                    { it.title.lowercase(Locale.getDefault()) }
+                )
             )
             SortOrder.ALBUM -> permitted.sortedWith(
-                compareBy({ it.album.ifBlank { "Álbum desconocido" }.lowercase(Locale.getDefault()) },
-                    { it.title.lowercase(Locale.getDefault()) })
+                compareBy(
+                    { it.album.ifBlank { "Álbum desconocido" }.lowercase(Locale.getDefault()) },
+                    { it.title.lowercase(Locale.getDefault()) }
+                )
             )
         }
     }
@@ -395,13 +518,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     val currentSubtitle = remember(
-        currentTrack,
-        currentIndex,
-        queue.size,
-        coreReady,
-        precisionBits,
-        trackFormat,
-        sampleRateKhzText
+        currentTrack, currentIndex, queue.size, coreReady, precisionBits, trackFormat, sampleRateKhzText
     ) {
         val track = currentTrack
         if (track == null) {
@@ -497,13 +614,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
                         durationSeconds = durationSeconds,
-                        dspGain = dspGain,
                         eqGainsDb = eqGainsDb,
                         showEqPanel = showEqPanel,
                         onToggleEqPanel = { showEqPanel = !showEqPanel },
                         onEqBandChange = { band, db -> updateEqBand(band, db) },
                         onResetEq = { resetEqBands() },
-                        onDspGainChange = { updateDspGain(it) },
                         onScrubbingChange = { scrubbing -> isUserScrubbing = scrubbing },
                         onProgressChange = { newProg ->
                             progress = newProg
@@ -535,11 +650,14 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         allowExternalStorage = allowExternalStorage,
                         onToggleExternalStorage = { enabled ->
                             allowExternalStorage = enabled
-                            refreshAllowedFoldersAndScan(allowedFolders, enabled)
+                            refreshAllowedFoldersAndScan(allowedFolders, enabled, forceRescan = true)
                         },
                         onRemoveFolder = { folderUri ->
                             val updated = allowedFolders.filterNot { it.toString() == folderUri.toString() }
-                            refreshAllowedFoldersAndScan(updated, allowExternalStorage)
+                            refreshAllowedFoldersAndScan(updated, allowExternalStorage, forceRescan = true)
+                        },
+                        onRescanFolders = {
+                            refreshAllowedFoldersAndScan(allowedFolders, allowExternalStorage, forceRescan = true)
                         },
                         isScanning = isScanning,
                         sortOrder = sortOrder,
@@ -758,13 +876,11 @@ private fun ExpandedNowPlayingScreen(
     progress: Float,
     elapsedSeconds: Double,
     durationSeconds: Double,
-    dspGain: Float,
     eqGainsDb: List<Float>,
     showEqPanel: Boolean,
     onToggleEqPanel: () -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onResetEq: () -> Unit,
-    onDspGainChange: (Float) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     onProgressChange: (Float) -> Unit,
     onSeekCommit: (Float) -> Unit,
@@ -810,7 +926,6 @@ private fun ExpandedNowPlayingScreen(
                     modifier = Modifier.size(28.dp)
                 )
             }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -846,7 +961,6 @@ private fun ExpandedNowPlayingScreen(
                     )
                 }
             }
-
             CleanTouchBox(size = 44.dp, onClick = onPickFolder) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
@@ -927,15 +1041,10 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
-        DspGainControlBar(
-            gain = dspGain,
-            onGainChange = onDspGainChange
-        )
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -995,7 +1104,6 @@ private fun Equalizer5BandCard(
     onReset: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1127,7 +1235,6 @@ private fun DspGainControlBar(
                     onGainChange(if (gain > 0.01f) 0f else 1.0f)
                 }
         )
-
         Slider(
             value = gain,
             onValueChange = { raw ->
@@ -1144,7 +1251,6 @@ private fun DspGainControlBar(
                 inactiveTrackColor = Color.White.copy(alpha = 0.16f)
             )
         )
-
         Text(
             text = "$pctText ($dbText)",
             color = if (gain > 1.01f) SoftAccent else TextSecondary,
@@ -1169,6 +1275,7 @@ private fun CollapsedHomeWithPillPlayer(
     allowExternalStorage: Boolean,
     onToggleExternalStorage: (Boolean) -> Unit,
     onRemoveFolder: (Uri) -> Unit,
+    onRescanFolders: () -> Unit,
     isScanning: Boolean,
     sortOrder: SortOrder,
     onCycleSortOrder: () -> Unit,
@@ -1185,1212 +1292,4 @@ private fun CollapsedHomeWithPillPlayer(
     onPlayTrackList: (List<LibraryTrack>, Int) -> Unit,
     onPickFolder: () -> Unit,
     onOpenEqSection: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onSkipNext: () -> Unit,
-    onExpand: () -> Unit
-) {
-    val context = LocalContext.current
-    var searchQuery by remember { mutableStateOf("") }
-    var showSearchBar by remember { mutableStateOf(false) }
-    var showTopMenu by remember { mutableStateOf(false) }
-
-    val filteredTracks = remember(tracks, searchQuery, selectedCategoryFilter) {
-        val byCategory = if (selectedCategoryFilter != null) {
-            val (sec, catName) = selectedCategoryFilter
-            tracks.filter { track ->
-                when (sec) {
-                    LibrarySection.ARTISTS -> (track.artist.ifBlank { "Artista desconocido" }) == catName
-                    LibrarySection.ALBUMS -> (track.album.ifBlank { "Álbum desconocido" }) == catName
-                    LibrarySection.GENRE -> (track.genre.ifBlank { "Sin género" }) == catName
-                    LibrarySection.YEARS -> (track.year.ifBlank { "Sin año" }) == catName
-                    LibrarySection.FOLDERS -> track.folderName == catName
-                    else -> true
-                }
-            }
-        } else {
-            tracks
-        }
-
-        if (searchQuery.isBlank()) {
-            byCategory
-        } else {
-            val q = searchQuery.trim().lowercase(Locale.getDefault())
-            byCategory.filter {
-                it.title.lowercase(Locale.getDefault()).contains(q) ||
-                    it.artist.lowercase(Locale.getDefault()).contains(q) ||
-                    it.album.lowercase(Locale.getDefault()).contains(q)
-            }
-        }
-    }
-
-    val categories = remember(filteredTracks, activeSection, context) {
-        when (activeSection) {
-            LibrarySection.ARTISTS -> filteredTracks
-                .groupBy { it.artist.ifBlank { "Artista desconocido" } }
-                .map { (k, v) -> CategoryGroup(k, v) }
-                .sortedBy { it.name.lowercase(Locale.getDefault()) }
-
-            LibrarySection.ALBUMS -> filteredTracks
-                .groupBy { it.album.ifBlank { "Álbum desconocido" } }
-                .map { (k, v) -> CategoryGroup(k, v) }
-                .sortedBy { it.name.lowercase(Locale.getDefault()) }
-
-            LibrarySection.GENRE -> filteredTracks
-                .groupBy { it.genre.ifBlank { "Sin género" } }
-                .map { (k, v) -> CategoryGroup(k, v) }
-                .sortedBy { it.name.lowercase(Locale.getDefault()) }
-
-            LibrarySection.YEARS -> filteredTracks
-                .groupBy { it.year.ifBlank { "Sin año" } }
-                .map { (k, v) -> CategoryGroup(k, v) }
-                .sortedByDescending { it.name }
-
-            LibrarySection.FOLDERS -> allowedFolders
-                .filter { hasReadPermission(context, it) && (allowExternalStorage || !isExternalStorageUri(it)) }
-                .map { folderUri ->
-                    val folderLabel = getFolderDisplayName(context, folderUri)
-                    val matching = filteredTracks.filter { it.folderUri.toString() == folderUri.toString() }
-                    CategoryGroup(folderLabel, matching)
-                }
-
-            else -> emptyList()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // Barra superior: 3 puntos a la izquierda, buscar en el centro y 3 puntos con menú a la derecha
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ThreeDotsMenuButton(onClick = onOpenDrawer)
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .clickable { showSearchBar = !showSearchBar }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = "Buscar",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (searchQuery.isBlank()) "Buscar canciones o artistas" else searchQuery,
-                    color = if (searchQuery.isBlank()) TextSecondary else TextPrimary,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Box {
-                CleanTouchBox(size = 40.dp, onClick = { showTopMenu = true }) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = "Más opciones",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = showTopMenu,
-                    onDismissRequest = { showTopMenu = false },
-                    modifier = Modifier.background(Color(0xFF1A1D26))
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Ecualizador", color = TextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.GraphicEq,
-                                contentDescription = null,
-                                tint = SoftAccent
-                            )
-                        },
-                        onClick = {
-                            showTopMenu = false
-                            onOpenEqSection()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Elegir carpetas", color = TextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = null,
-                                tint = TextSecondary
-                            )
-                        },
-                        onClick = {
-                            showTopMenu = false
-                            onPickFolder()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Ordenar (${sortOrder.label})", color = TextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Sort,
-                                contentDescription = null,
-                                tint = TextSecondary
-                            )
-                        },
-                        onClick = {
-                            showTopMenu = false
-                            onCycleSortOrder()
-                        }
-                    )
-                }
-            }
-        }
-
-        if (showSearchBar) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Escribe título, artista o álbum...", color = TextSecondary) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 4.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary,
-                    focusedBorderColor = SoftAccent,
-                    unfocusedBorderColor = SubtleBorder
-                )
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 18.dp)
-        ) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val heading = selectedCategoryFilter?.second ?: activeSection.title
-                Text(
-                    text = heading,
-                    color = TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                if (selectedCategoryFilter != null) {
-                    Text(
-                        text = "Volver",
-                        color = SoftAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .clickable { onClearCategoryFilter() }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                } else if (activeSection == LibrarySection.ALL_SONGS) {
-                    Text(
-                        text = "${filteredTracks.size} pistas",
-                        color = TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (activeSection == LibrarySection.AUDIO_STUDIO) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Equalizer5BandCard(
-                        gainsDb = eqGainsDb,
-                        onBandChange = onEqBandChange,
-                        onReset = onResetEq
-                    )
-                    DspGainControlBar(
-                        gain = dspGain,
-                        onGainChange = onDspGainChange
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Memoria externa / tarjeta SD",
-                                color = TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = if (allowExternalStorage) {
-                                    "Permitida solo en carpetas con acceso concedido"
-                                } else {
-                                    "Bloqueada: no se mezclan pistas externas sin permiso"
-                                },
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Switch(
-                            checked = allowExternalStorage,
-                            onCheckedChange = onToggleExternalStorage
-                        )
-                    }
-                }
-            } else if (isScanning) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "Escaneando carpetas permitidas...",
-                        color = TextSecondary,
-                        fontSize = 14.sp
-                    )
-                }
-            } else if (activeSection == LibrarySection.FOLDERS && selectedCategoryFilter == null) {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp)
-                ) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.05f))
-                                .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Incluir memoria externa / SD",
-                                    color = TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = if (allowExternalStorage) {
-                                        "Solo se leen carpetas autorizadas por ti"
-                                    } else {
-                                        "Oculta pistas de memoria externa sin permiso"
-                                    },
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Switch(
-                                checked = allowExternalStorage,
-                                onCheckedChange = onToggleExternalStorage
-                            )
-                        }
-                    }
-
-                    item {
-                        Button(
-                            onClick = onPickFolder,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Agregar carpeta de música")
-                        }
-                    }
-
-                    items(allowedFolders, key = { it.toString() }) { folderUri ->
-                        val folderName = getFolderDisplayName(context, folderUri)
-                        val external = isExternalStorageUri(folderUri)
-                        val permitted = hasReadPermission(context, folderUri) &&
-                            (allowExternalStorage || !external)
-                        val countInFolder = tracks.count { it.folderUri.toString() == folderUri.toString() }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
-                                .clickable(enabled = permitted) {
-                                    onSelectCategoryFilter(LibrarySection.FOLDERS, folderName)
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = null,
-                                tint = if (permitted) SoftAccent else TextSecondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = folderName,
-                                    color = if (permitted) TextPrimary else TextSecondary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (!permitted) {
-                                        "Sin permiso para memoria externa o acceso revocado"
-                                    } else {
-                                        "$countInFolder canciones • ${if (external) "Memoria externa" else "Almacenamiento interno"}"
-                                    },
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            IconButton(onClick = { onRemoveFolder(folderUri) }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Quitar carpeta",
-                                    tint = TextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (
-                selectedCategoryFilter == null &&
-                activeSection in setOf(
-                    LibrarySection.ARTISTS,
-                    LibrarySection.ALBUMS,
-                    LibrarySection.GENRE,
-                    LibrarySection.YEARS
-                )
-            ) {
-                if (categories.isEmpty()) {
-                    EmptyLibraryPlaceholder(
-                        message = "No hay elementos en ${activeSection.title.lowercase(Locale.getDefault())}. Elige una carpeta primero.",
-                        onPickFolder = onPickFolder
-                    )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 14.dp)
-                    ) {
-                        items(categories, key = { it.name }) { cat ->
-                            val firstArt = cat.tracks.firstOrNull()?.artwork
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.05f))
-                                    .clickable { onSelectCategoryFilter(activeSection, cat.name) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.White.copy(alpha = 0.08f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (firstArt != null) {
-                                        Image(
-                                            bitmap = firstArt,
-                                            contentDescription = cat.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Album,
-                                            contentDescription = null,
-                                            tint = SoftAccent,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = cat.name,
-                                        color = TextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${cat.tracks.size} canciones",
-                                        color = TextSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Outlined.ChevronRight,
-                                    contentDescription = null,
-                                    tint = TextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                if (filteredTracks.isEmpty()) {
-                    EmptyLibraryPlaceholder(
-                        message = "Toca aquí para elegir las carpetas que quieres escanear y reproducir",
-                        onPickFolder = onPickFolder
-                    )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
-                    ) {
-                        itemsIndexed(filteredTracks, key = { _, item -> item.uri.toString() }) { index, item ->
-                            val isCurrent = currentTrack?.uri?.toString() == item.uri.toString()
-                            val itemFormat = remember(item.uri, item.fileName) {
-                                detectAudioFormat(context, item.uri, item.fileName)
-                            }
-                            val detailText = remember(item, itemFormat) {
-                                val metaLine = listOf(item.artist, item.album)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" • ")
-                                if (metaLine.isNotBlank()) {
-                                    "$metaLine • $itemFormat"
-                                } else {
-                                    "$itemFormat • 64-Bit Float"
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onPlayTrackList(filteredTracks, index) }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(50.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (item.artwork != null) {
-                                        Image(
-                                            bitmap = item.artwork,
-                                            contentDescription = item.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Album,
-                                            contentDescription = null,
-                                            tint = if (isCurrent) SoftAccent else TextSecondary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        color = if (isCurrent) SoftAccent else TextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = detailText,
-                                        color = TextSecondary,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Outlined.MoreVert,
-                                    contentDescription = "Opciones de pista",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        SwayFloatingPillMiniPlayer(
-            trackName = currentTrackName,
-            subtitle = currentSubtitle,
-            artwork = currentTrack?.artwork,
-            isPlaying = isPlaying,
-            onTogglePlay = onTogglePlay,
-            onSkipNext = onSkipNext,
-            onExpand = onExpand
-        )
-    }
-}
-
-@Composable
-private fun EmptyLibraryPlaceholder(
-    message: String,
-    onPickFolder: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable { onPickFolder() },
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = Icons.Outlined.FolderOpen,
-                contentDescription = null,
-                tint = TextSecondary,
-                modifier = Modifier.size(44.dp)
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = message,
-                color = TextSecondary,
-                fontSize = 14.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun SwayFloatingPillMiniPlayer(
-    trackName: String,
-    subtitle: String,
-    artwork: ImageBitmap?,
-    isPlaying: Boolean,
-    onTogglePlay: () -> Unit,
-    onSkipNext: () -> Unit,
-    onExpand: () -> Unit
-) {
-    var dragUp by remember { mutableFloatStateOf(0f) }
-    var discRotation by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(isPlaying) {
-        while (isPlaying) {
-            delay(16L)
-            discRotation = (discRotation + 0.45f) % 360f
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp)
-            .shadow(
-                elevation = 18.dp,
-                shape = CircleShape,
-                ambientColor = Color.Black,
-                spotColor = Color.Black
-            )
-            .clip(CircleShape)
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(PillGlassStart, PillGlassEnd)
-                )
-            )
-            .border(1.dp, SubtleBorder, CircleShape)
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragUp = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        dragUp += dragAmount
-                        if (dragUp < -45f) onExpand()
-                    }
-                )
-            }
-            .clickable { onExpand() }
-            .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color(0xFF3B4358), Color(0xFF171A24))
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                .rotate(discRotation),
-            contentAlignment = Alignment.Center
-        ) {
-            if (artwork != null) {
-                Image(
-                    bitmap = artwork,
-                    contentDescription = trackName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(14.dp)
-                    .clip(CircleShape)
-                    .background(BgDark)
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-            )
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = trackName,
-                color = TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = subtitle,
-                color = TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        CleanTouchBox(size = 38.dp, onClick = onTogglePlay) {
-            if (isPlaying) {
-                SwayPauseIcon(
-                    tint = TextPrimary,
-                    modifier = Modifier.size(21.dp)
-                )
-            } else {
-                SwayPlayIcon(
-                    tint = TextPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        CleanTouchBox(size = 38.dp, onClick = onSkipNext) {
-            SwaySkipNextIcon(
-                tint = TextPrimary,
-                modifier = Modifier.size(21.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SwayPauseIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val barWidth = size.width * 0.22f
-        val barHeight = size.height * 0.72f
-        val top = (size.height - barHeight) / 2f
-        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
-
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(size.width * 0.22f, top),
-            size = Size(barWidth, barHeight),
-            cornerRadius = radius
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(size.width * 0.56f, top),
-            size = Size(barWidth, barHeight),
-            cornerRadius = radius
-        )
-    }
-}
-
-@Composable
-private fun SwayPlayIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = size.width * 0.085f
-        val path = Path().apply {
-            moveTo(size.width * 0.26f, size.height * 0.18f)
-            lineTo(size.width * 0.82f, size.height * 0.50f)
-            lineTo(size.width * 0.26f, size.height * 0.82f)
-            close()
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
-                width = strokeWidth,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-    }
-}
-
-@Composable
-private fun SwaySkipNextIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = size.width * 0.08f
-        val triangle = Path().apply {
-            moveTo(size.width * 0.20f, size.height * 0.20f)
-            lineTo(size.width * 0.66f, size.height * 0.50f)
-            lineTo(size.width * 0.20f, size.height * 0.80f)
-            close()
-        }
-        drawPath(
-            path = triangle,
-            color = tint,
-            style = Stroke(
-                width = strokeWidth,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-        drawLine(
-            color = tint,
-            start = Offset(size.width * 0.80f, size.height * 0.20f),
-            end = Offset(size.width * 0.80f, size.height * 0.80f),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
-private fun SwaySkipPreviousIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = size.width * 0.08f
-        drawLine(
-            color = tint,
-            start = Offset(size.width * 0.20f, size.height * 0.20f),
-            end = Offset(size.width * 0.20f, size.height * 0.80f),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Round
-        )
-        val triangle = Path().apply {
-            moveTo(size.width * 0.80f, size.height * 0.20f)
-            lineTo(size.width * 0.34f, size.height * 0.50f)
-            lineTo(size.width * 0.80f, size.height * 0.80f)
-            close()
-        }
-        drawPath(
-            path = triangle,
-            color = tint,
-            style = Stroke(
-                width = strokeWidth,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-    }
-}
-
-@Composable
-private fun CleanTouchBox(
-    size: Dp,
-    onClick: () -> Unit,
-    content: @Composable BoxScope.() -> Unit
-) {
-    val haptics = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.86f else 1f,
-        animationSpec = tween(durationMillis = 100, easing = FastOutSlowInEasing),
-        label = "cleanTouchScale"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(size)
-            .scale(scale)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center,
-        content = content
-    )
-}
-
-@Composable
-private fun ThinPrecisionScrubber(
-    progress: Float,
-    onScrubbingChange: (Boolean) -> Unit,
-    onProgressChange: (Float) -> Unit,
-    onSeekCommit: (Float) -> Unit
-) {
-    var isDragging by remember { mutableStateOf(false) }
-    var latestProgress by remember { mutableFloatStateOf(progress) }
-    latestProgress = progress
-
-    val trackHeight by animateDpAsState(
-        targetValue = if (isDragging) 5.dp else 3.dp,
-        animationSpec = tween(durationMillis = 140),
-        label = "scrubberHeight"
-    )
-    val thumbRadius by animateDpAsState(
-        targetValue = if (isDragging) 6.5.dp else 4.dp,
-        animationSpec = tween(durationMillis = 140),
-        label = "scrubberThumb"
-    )
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(26.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val newProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onProgressChange(newProgress)
-                    onSeekCommit(newProgress)
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        isDragging = true
-                        onScrubbingChange(true)
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        onScrubbingChange(false)
-                        onSeekCommit(latestProgress)
-                    },
-                    onDragCancel = {
-                        isDragging = false
-                        onScrubbingChange(false)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val newProgress = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        latestProgress = newProgress
-                        onProgressChange(newProgress)
-                    }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val h = trackHeight.toPx()
-            val yCenter = size.height / 2f
-            val activeWidth = size.width * progress.coerceIn(0f, 1f)
-
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.14f),
-                topLeft = Offset(0f, yCenter - h / 2f),
-                size = Size(size.width, h),
-                cornerRadius = CornerRadius(h / 2f, h / 2f)
-            )
-            if (activeWidth > 0f) {
-                drawRoundRect(
-                    color = TextPrimary,
-                    topLeft = Offset(0f, yCenter - h / 2f),
-                    size = Size(activeWidth, h),
-                    cornerRadius = CornerRadius(h / 2f, h / 2f)
-                )
-            }
-            drawCircle(
-                color = TextPrimary,
-                radius = thumbRadius.toPx(),
-                center = Offset(activeWidth, yCenter)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SmokedArtworkCard(
-    isPlaying: Boolean,
-    artwork: ImageBitmap?,
-    albumName: String
-) {
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.015f else 0.985f,
-        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-        label = "artworkScale"
-    )
-
-    Box(
-        modifier = Modifier
-            .size(254.dp)
-            .scale(cardScale)
-            .shadow(
-                elevation = if (isPlaying) 24.dp else 12.dp,
-                shape = RoundedCornerShape(26.dp),
-                ambientColor = Color.Black,
-                spotColor = Color.Black
-            )
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        CardGlassStart,
-                        CardGlassEnd
-                    )
-                )
-            )
-            .border(1.dp, SubtleBorder, RoundedCornerShape(26.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        if (artwork != null) {
-            Image(
-                bitmap = artwork,
-                contentDescription = albumName.ifBlank { "Carátula del álbum" },
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Outlined.Album,
-                contentDescription = null,
-                tint = TextPrimary.copy(alpha = if (isPlaying) 0.85f else 0.42f),
-                modifier = Modifier.size(88.dp)
-            )
-        }
-    }
-}
-
-private fun isExternalStorageUri(uri: Uri): Boolean {
-    val docId = try {
-        android.provider.DocumentsContract.getTreeDocumentId(uri)
-    } catch (_: Exception) {
-        uri.toString()
-    }
-    val root = docId.substringBefore(':').lowercase(Locale.US)
-    return root.isNotBlank() && root != "primary" && root != "raw"
-}
-
-private fun hasReadPermission(context: Context, uri: Uri): Boolean {
-    return try {
-        context.contentResolver.persistedUriPermissions.any { perm ->
-            perm.uri.toString() == uri.toString() && perm.isReadPermission
-        }
-    } catch (_: Exception) {
-        false
-    }
-}
-
-private fun loadSavedFolderUris(context: Context): List<Uri> {
-    val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
-    val raw = prefs.getStringSet("allowed_folder_uris", emptySet()).orEmpty()
-    return raw.mapNotNull { str ->
-        runCatching { Uri.parse(str) }.getOrNull()
-    }
-}
-
-private fun saveFolderUris(context: Context, uris: List<Uri>) {
-    val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
-    prefs.edit().putStringSet("allowed_folder_uris", uris.map { it.toString() }.toSet()).apply()
-}
-
-private fun getFolderDisplayName(context: Context, folderUri: Uri): String {
-    val fromDoc = runCatching { DocumentFile.fromTreeUri(context, folderUri)?.name }.getOrNull()
-    if (!fromDoc.isNullOrBlank()) return fromDoc
-    val docId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(folderUri) }.getOrNull()
-    return docId?.substringAfterLast('/')?.substringAfterLast(':') ?: "Carpeta"
-}
-
-private suspend fun scanAllowedFolders(
-    context: Context,
-    folders: List<Uri>,
-    allowExternalStorage: Boolean
-): List<LibraryTrack> = withContext(Dispatchers.IO) {
-    val result = mutableListOf<LibraryTrack>()
-    val seenUris = mutableSetOf<String>()
-
-    fun walkDocument(doc: DocumentFile, folderUri: Uri, folderName: String, isExternal: Boolean) {
-        if (!doc.exists() || !doc.canRead()) return
-        if (doc.isDirectory) {
-            for (child in doc.listFiles()) {
-                walkDocument(child, folderUri, folderName, isExternal)
-            }
-        } else if (doc.isFile) {
-            val fileName = doc.name ?: return
-            val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
-            val mime = doc.type?.lowercase(Locale.US).orEmpty()
-            if (ext in AudioExtensions || mime.startsWith("audio/")) {
-                val uriStr = doc.uri.toString()
-                if (seenUris.add(uriStr)) {
-                    val meta = extractTrackMetadata(context, doc.uri, fileName)
-                    result.add(
-                        LibraryTrack(
-                            uri = doc.uri,
-                            folderUri = folderUri,
-                            folderName = folderName,
-                            isExternalStorage = isExternal,
-                            fileName = fileName,
-                            title = meta.title,
-                            artist = meta.artist,
-                            album = meta.album,
-                            genre = meta.genre,
-                            year = meta.year,
-                            artwork = meta.artwork
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    for (folderUri in folders) {
-        val isExternal = isExternalStorageUri(folderUri)
-        if (!hasReadPermission(context, folderUri)) continue
-        if (isExternal && !allowExternalStorage) continue
-
-        val folderName = getFolderDisplayName(context, folderUri)
-        val tree = DocumentFile.fromTreeUri(context, folderUri)
-        if (tree != null) {
-            walkDocument(tree, folderUri, folderName, isExternal)
-        }
-    }
-
-    result
-}
-
-private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: String): TrackMetadata {
-    val fallbackTitle = fallbackName.substringBeforeLast('.').ifBlank { fallbackName }
-    val retriever = MediaMetadataRetriever()
-    return try {
-        retriever.setDataSource(context, uri)
-        val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: fallbackTitle
-        val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-            ?.trim()
-            ?: ""
-        val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-            ?.trim()
-            ?: ""
-        val genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
-            ?.trim()
-            ?: ""
-        val year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
-            ?.trim()
-            ?.take(4)
-            ?: ""
-        val pictureBytes = retriever.embeddedPicture
-        val bitmap = pictureBytes?.let { bytes ->
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }
-        TrackMetadata(
-            title = title,
-            artist = artist,
-            album = album,
-            genre = genre,
-            year = year,
-            artwork = bitmap
-        )
-    } catch (_: Exception) {
-        TrackMetadata(
-            title = fallbackTitle,
-            artist = "",
-            album = "",
-            genre = "",
-            year = "",
-            artwork = null
-        )
-    } finally {
-        try {
-            retriever.release()
-        } catch (_: Exception) {
-        }
-    }
-}
-
-private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): String {
-    val fromName = fileName
-        .substringAfterLast('.', missingDelimiterValue = "")
-        .uppercase(Locale.US)
-        .takeIf { it.isNotBlank() && it.length in 2..5 }
-
-    if (fromName != null) {
-        return when (fromName) {
-            "M4A" -> "ALAC / AAC"
-            else -> fromName
-        }
-    }
-
-    val mimeSubtype = context.contentResolver.getType(uri)
-        ?.substringAfter('/')
-        ?.uppercase(Locale.US)
-        ?.takeIf { it.isNotBlank() && it != "OCTET-STREAM" }
-
-    return when (mimeSubtype) {
-        "X-FLAC", "FLAC" -> "FLAC"
-        "X-WAV", "WAV", "VND.WAVE" -> "WAV"
-        "MPEG" -> "MP3"
-        "MP4" -> "M4A"
-        else -> mimeSubtype ?: "AUDIO"
-    }
-}
-
-private fun prepareAudioPathForRust(context: Context, uri: Uri): String? {
-    return try {
-        val ext = context.contentResolver.getType(uri)
-            ?.substringAfterLast('/')
-            ?.takeIf { it.isNotBlank() && it != "octet-stream" }
-            ?: "audio"
-        val tempFile = File(context.cacheDir, "current_track.$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            tempFile.outputStream().use { output ->
-                input.copyTo(output)
-            }
-        } ?: return null
-        tempFile.absolutePath
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun loadTrackInRust(context: Context, uri: Uri): Boolean {
-    val path = prepareAudioPathForRust(context, uri) ?: return false
-    return AudioBridge.nativeLoadFile(path)
-}
+    onToggle
