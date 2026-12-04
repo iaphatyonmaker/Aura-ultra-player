@@ -99,4 +99,4 @@ private val TextPrimary = Color(0xFFF5F7FA)
 private val TextSecondary = Color(0xFF9AA1AE)
 private val SoftAccent = Color(0xFFD6E4F5)
 
-private val EqBandLabels = listOf("60 Hz", "230
+private val EqBandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
