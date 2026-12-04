@@ -2,6 +2,7 @@ package com.aura.ultraplayer
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -96,6 +98,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
@@ -175,11 +179,17 @@ private object BackgroundLibraryManager {
         val appContext = context.applicationContext
         if (!initialized) {
             initialized = true
-            val cached = loadCachedTracks(appContext)
-            if (cached.isNotEmpty()) {
-                _tracks.value = cached
-                return
+            appScope.launch(Dispatchers.IO) {
+                val cached = loadCachedTracks(appContext)
+                if (cached.isNotEmpty()) {
+                    _tracks.value = cached
+                    return@launch
+                }
+                if (folders.isNotEmpty() && scanJob?.isActive != true) {
+                    startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = true)
+                }
             }
+            return
         }
         if (_tracks.value.isEmpty() && folders.isNotEmpty() && scanJob?.isActive != true) {
             startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = true)
@@ -257,7 +267,7 @@ private object BackgroundLibraryManager {
                         album = obj.optString("album", ""),
                         genre = obj.optString("genre", ""),
                         year = obj.optString("year", ""),
-                        artwork = null
+                        artwork = loadArtworkFromDisk(context, uri)
                     )
                 )
             }
@@ -2468,6 +2478,7 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
             ?: ""
         val pictureBytes = retriever.embeddedPicture
         val bitmap = pictureBytes?.let { bytes -> decodeScaledBitmap(bytes) }
+        bitmap?.let { saveArtworkToDisk(context, uri, it) }
         TrackMetadata(
             title = title,
             artist = artist,
@@ -2489,6 +2500,33 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
         try {
             retriever.release()
         } catch (_: Exception) {}
+    }
+}
+
+private fun artworkFileFor(context: Context, uri: Uri): File {
+    val digest = MessageDigest.getInstance("MD5").digest(uri.toString().toByteArray())
+    val name = digest.joinToString("") { "%02x".format(it) }
+    val dir = File(context.cacheDir, "artwork").apply { mkdirs() }
+    return File(dir, "$name.jpg")
+}
+
+private fun saveArtworkToDisk(context: Context, uri: Uri, bitmap: ImageBitmap) {
+    try {
+        val file = artworkFileFor(context, uri)
+        if (file.exists()) return
+        FileOutputStream(file).use { out ->
+            bitmap.asAndroidBitmap().compress(Bitmap.CompressFormat.JPEG, 85, out)
+        }
+    } catch (_: Exception) {
+    }
+}
+
+private fun loadArtworkFromDisk(context: Context, uri: Uri): ImageBitmap? {
+    return try {
+        val file = artworkFileFor(context, uri)
+        if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
+    } catch (_: Exception) {
+        null
     }
 }
 
