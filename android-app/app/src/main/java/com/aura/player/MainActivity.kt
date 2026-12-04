@@ -156,6 +156,77 @@ private data class CategoryGroup(
     val tracks: List<LibraryTrack>
 )
 
+private object SafeNativeBridge {
+    @Volatile
+    private var isAvailable = false
+
+    fun initialize(): Pair<Boolean, Int> {
+        return try {
+            val ready = AudioBridge.nativeInit()
+            isAvailable = ready
+            val bits = if (ready) {
+                runCatching { AudioBridge.nativeGetPrecisionBits() }.getOrDefault(64)
+            } else {
+                0
+            }
+            ready to bits
+        } catch (_: Throwable) {
+            isAvailable = false
+            false to 0
+        }
+    }
+
+    fun setGain(gain: Double) {
+        if (!isAvailable) return
+        runCatching { AudioBridge.nativeSetGain(gain) }
+    }
+
+    fun setEqBand(band: Int, gainDb: Double) {
+        if (!isAvailable) return
+        runCatching { AudioBridge.nativeSetEqBand(band, gainDb) }
+    }
+
+    fun resetEq() {
+        if (!isAvailable) return
+        runCatching { AudioBridge.nativeResetEq() }
+    }
+
+    fun play() {
+        if (!isAvailable) return
+        runCatching { AudioBridge.nativePlay() }
+    }
+
+    fun pause() {
+        if (!isAvailable) return
+        runCatching { AudioBridge.nativePause() }
+    }
+
+    fun getDurationSeconds(): Double {
+        if (!isAvailable) return 0.0
+        return runCatching { AudioBridge.nativeGetDurationSeconds() }.getOrDefault(0.0)
+    }
+
+    fun getPositionSeconds(): Double {
+        if (!isAvailable) return 0.0
+        return runCatching { AudioBridge.nativeGetPositionSeconds() }.getOrDefault(0.0)
+    }
+
+    fun getSampleRate(): Int {
+        if (!isAvailable) return 0
+        return runCatching { AudioBridge.nativeGetSampleRate() }.getOrDefault(0)
+    }
+
+    fun seekToSeconds(seconds: Double) {
+        if (!isAvailable) return
+        runCatching { AudioBridge.nativeSeekToSeconds(seconds) }
+    }
+
+    fun loadFile(path: String): Boolean {
+        if (!isAvailable) return false
+        return runCatching { AudioBridge.nativeLoadFile(path) }.getOrDefault(false)
+    }
+}
+
 private object BackgroundLibraryManager {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scanJob: Job? = null
@@ -207,6 +278,8 @@ private object BackgroundLibraryManager {
                 val scanned = scanAllowedFolders(appContext, folders, allowExternalStorage)
                 _tracks.value = scanned
                 saveCachedTracks(appContext, scanned)
+            } catch (_: Throwable) {
+                // Evita caídas en hilos de escaneo
             } finally {
                 _isScanning.value = false
             }
@@ -242,8 +315,11 @@ private object BackgroundLibraryManager {
             val loaded = ArrayList<LibraryTrack>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val uri = Uri.parse(obj.getString("uri"))
-                val folderUri = Uri.parse(obj.getString("folderUri"))
+                val uriStr = obj.optString("uri", "")
+                val folderUriStr = obj.optString("folderUri", "")
+                if (uriStr.isBlank() || folderUriStr.isBlank()) continue
+                val uri = Uri.parse(uriStr)
+                val folderUri = Uri.parse(folderUriStr)
                 loaded.add(
                     LibraryTrack(
                         uri = uri,
@@ -261,7 +337,7 @@ private object BackgroundLibraryManager {
                 )
             }
             loaded
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             emptyList()
         }
     }
@@ -270,8 +346,7 @@ private object BackgroundLibraryManager {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val coreReady = AudioBridge.nativeInit()
-        val precisionBits = if (coreReady) AudioBridge.nativeGetPrecisionBits() else 0
+        val (coreReady, precisionBits) = SafeNativeBridge.initialize()
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -346,29 +421,29 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun updateDspGain(newGain: Float) {
         val clamped = newGain.coerceIn(0f, 1.5f)
         dspGain = clamped
-        AudioBridge.nativeSetGain(clamped.toDouble())
+        SafeNativeBridge.setGain(clamped.toDouble())
     }
 
     fun updateEqBand(bandIndex: Int, gainDb: Float) {
         if (bandIndex !in eqGainsDb.indices) return
         val clamped = gainDb.coerceIn(-12f, 12f)
         eqGainsDb[bandIndex] = clamped
-        AudioBridge.nativeSetEqBand(bandIndex, clamped.toDouble())
+        SafeNativeBridge.setEqBand(bandIndex, clamped.toDouble())
     }
 
     fun resetEqBands() {
         for (i in eqGainsDb.indices) {
             eqGainsDb[i] = 0f
         }
-        AudioBridge.nativeResetEq()
+        SafeNativeBridge.resetEq()
     }
 
     fun setPlaybackPlaying(play: Boolean) {
         if (play) {
-            AudioBridge.nativePlay()
+            SafeNativeBridge.play()
             isPlaying = true
         } else {
-            AudioBridge.nativePause()
+            SafeNativeBridge.pause()
             isPlaying = false
         }
     }
@@ -393,12 +468,12 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
         val loaded = loadTrackInRust(context, trackWithArt.uri)
         if (loaded) {
-            AudioBridge.nativeSetGain(dspGain.toDouble())
+            SafeNativeBridge.setGain(dspGain.toDouble())
             for (i in eqGainsDb.indices) {
-                AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
+                SafeNativeBridge.setEqBand(i, eqGainsDb[i].toDouble())
             }
-            durationSeconds = AudioBridge.nativeGetDurationSeconds()
-            sampleRateHz = AudioBridge.nativeGetSampleRate()
+            durationSeconds = SafeNativeBridge.getDurationSeconds()
+            sampleRateHz = SafeNativeBridge.getSampleRate()
             trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
@@ -440,8 +515,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         while (isPlaying) {
             delay(150L)
             if (isUserScrubbing) continue
-            val realPos = AudioBridge.nativeGetPositionSeconds()
-            val realDur = AudioBridge.nativeGetDurationSeconds()
+            val realPos = SafeNativeBridge.getPositionSeconds()
+            val realDur = SafeNativeBridge.getDurationSeconds()
             if (realDur > 0.0) {
                 durationSeconds = realDur
             }
@@ -451,7 +526,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 if (realPos >= durationSeconds - 0.15 && queue.isNotEmpty()) {
                     when (repeatMode) {
                         2 -> {
-                            AudioBridge.nativeSeekToSeconds(0.0)
+                            SafeNativeBridge.seekToSeconds(0.0)
                             elapsedSeconds = 0.0
                             progress = 0f
                         }
@@ -486,7 +561,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun skipPrevious() {
         if (queue.isEmpty()) return
         if (elapsedSeconds > 3.0) {
-            AudioBridge.nativeSeekToSeconds(0.0)
+            SafeNativeBridge.seekToSeconds(0.0)
             progress = 0f
             elapsedSeconds = 0.0
         } else {
@@ -645,7 +720,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                             val effectiveDuration = if (durationSeconds > 0.0) durationSeconds else 240.0
                             val targetSec = finalProg * effectiveDuration
                             elapsedSeconds = targetSec
-                            AudioBridge.nativeSeekToSeconds(targetSec)
+                            SafeNativeBridge.seekToSeconds(targetSec)
                         },
                         onTogglePlay = { setPlaybackPlaying(!isPlaying) },
                         onSkipNext = { skipNext() },
@@ -2326,7 +2401,7 @@ private fun SmokedArtworkCard(
 private fun isExternalStorageUri(uri: Uri): Boolean {
     val docId = try {
         android.provider.DocumentsContract.getTreeDocumentId(uri)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         uri.toString()
     }
     val root = docId.substringBefore(':').lowercase(Locale.US)
@@ -2338,7 +2413,7 @@ private fun hasReadPermission(context: Context, uri: Uri): Boolean {
         context.contentResolver.persistedUriPermissions.any { perm ->
             perm.uri.toString() == uri.toString() && perm.isReadPermission
         }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         false
     }
 }
@@ -2460,7 +2535,7 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
             year = year,
             artwork = bitmap
         )
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         TrackMetadata(
             title = fallbackTitle,
             artist = "",
@@ -2472,7 +2547,7 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
     } finally {
         try {
             retriever.release()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 }
 
@@ -2515,12 +2590,12 @@ private fun prepareAudioPathForRust(context: Context, uri: Uri): String? {
             }
         } ?: return null
         tempFile.absolutePath
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }
 
 private fun loadTrackInRust(context: Context, uri: Uri): Boolean {
     val path = prepareAudioPathForRust(context, uri) ?: return false
-    return AudioBridge.nativeLoadFile(path)
+    return SafeNativeBridge.loadFile(path)
 }
