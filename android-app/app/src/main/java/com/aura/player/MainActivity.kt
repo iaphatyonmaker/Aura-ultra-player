@@ -176,11 +176,21 @@ private object BackgroundLibraryManager {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    fun loadCacheNow(context: Context) {
+        if (initialized) return
+        initialized = true
+        val cached = loadCachedTracks(context.applicationContext)
+        if (cached.isNotEmpty()) {
+            _tracks.value = cached
+        }
+    }
+
     fun ensureLoaded(context: Context, folders: List<Uri>, allowExternalStorage: Boolean) {
         val appContext = context.applicationContext
         if (!initialized) {
             initialized = true
             appScope.launch(Dispatchers.IO) {
+                if (_tracks.value.isNotEmpty()) return@launch
                 val cached = loadCachedTracks(appContext)
                 if (cached.isNotEmpty()) {
                     _tracks.value = cached
@@ -283,7 +293,8 @@ private data class SavedPlayback(
     val queueUris: List<String>,
     val index: Int,
     val elapsed: Double,
-    val duration: Double
+    val duration: Double,
+    val wasPlaying: Boolean
 )
 
 private fun savePlaybackState(context: Context) {
@@ -294,6 +305,7 @@ private fun savePlaybackState(context: Context) {
             put("index", PlaybackStateHolder.index)
             put("elapsed", PlaybackStateHolder.elapsed)
             put("duration", PlaybackStateHolder.duration)
+            put("wasPlaying", PlaybackStateHolder.wasPlaying)
         }
         context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
             .edit()
@@ -317,7 +329,8 @@ private fun loadPlaybackState(context: Context): SavedPlayback? {
             queueUris = queueUris,
             index = obj.optInt("index", -1),
             elapsed = obj.optDouble("elapsed", 0.0),
-            duration = obj.optDouble("duration", 0.0)
+            duration = obj.optDouble("duration", 0.0),
+            wasPlaying = obj.optBoolean("wasPlaying", false)
         )
     } catch (_: Exception) {
         null
@@ -336,11 +349,15 @@ private object PlaybackStateHolder {
 
     @Volatile
     var duration: Double = 0.0
+
+    @Volatile
+    var wasPlaying: Boolean = false
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BackgroundLibraryManager.loadCacheNow(applicationContext)
         var coreReady by mutableStateOf(false)
         var precisionBits by mutableIntStateOf(0)
         Thread {
@@ -456,11 +473,15 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackStateHolder.index = saved.index
         PlaybackStateHolder.elapsed = saved.elapsed
         PlaybackStateHolder.duration = saved.duration
-        withContext(Dispatchers.IO) {
+        val engineLoaded = withContext(Dispatchers.IO) {
             val loaded = loadTrackInRust(context, track.uri)
             if (loaded) {
                 AudioBridge.nativeSeekToSeconds(saved.elapsed)
             }
+            loaded
+        }
+        if (engineLoaded && saved.wasPlaying) {
+            setPlaybackPlaying(true)
         }
     }
 
@@ -485,6 +506,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     fun setPlaybackPlaying(play: Boolean) {
+        PlaybackStateHolder.wasPlaying = play
         if (play) {
             AudioBridge.nativePlay()
             isPlaying = true
@@ -761,11 +783,13 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                             progress = newProg
                             val effectiveDuration = if (durationSeconds > 0.0) durationSeconds else 240.0
                             elapsedSeconds = newProg * effectiveDuration
+                            PlaybackStateHolder.elapsed = newProg * effectiveDuration
                         },
                         onSeekCommit = { finalProg ->
                             val effectiveDuration = if (durationSeconds > 0.0) durationSeconds else 240.0
                             val targetSec = finalProg * effectiveDuration
                             elapsedSeconds = targetSec
+                            PlaybackStateHolder.elapsed = targetSec
                             AudioBridge.nativeSeekToSeconds(targetSec)
                         },
                         onTogglePlay = { setPlaybackPlaying(!isPlaying) },
