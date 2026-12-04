@@ -139,31 +139,54 @@ pub struct OboeEngine {
     pub sample_rate: i32,
 }
 
+fn open_stream_with_mode(
+    state: &Arc<PlaybackState>,
+    target_rate: i32,
+    sharing_mode: SharingMode,
+    mode_label: &str,
+) -> Result<AudioStreamAsync<Output, AuraOboeCallback>, String> {
+    let initial_sr = target_rate.max(1) as u32;
+    state.eq_params.set_sample_rate(initial_sr);
+    let eq_proc = BiquadEq5Processor::new(Arc::clone(&state.eq_params), initial_sr);
+
+    let callback = AuraOboeCallback {
+        state: Arc::clone(state),
+        eq: eq_proc,
+        scratch_f64: vec![0.0; 4096],
+    };
+
+    AudioStreamBuilder::default()
+        .set_performance_mode(PerformanceMode::LowLatency)
+        .set_sharing_mode(sharing_mode)
+        .set_format::<f32>()
+        .set_channel_count::<Stereo>()
+        .set_sample_rate(target_rate)
+        .set_callback(callback)
+        .open_stream()
+        .map_err(|e| format!("Error abriendo stream Oboe en modo {mode_label}: {e:?}"))
+}
+
 impl OboeEngine {
     pub fn start(state: Arc<PlaybackState>, preferred_sample_rate: Option<i32>) -> Result<Self, String> {
         let target_rate = preferred_sample_rate
             .filter(|&r| r > 0)
             .unwrap_or_else(|| DefaultStreamValues::get_sample_rate().max(48_000));
 
-        let initial_sr = target_rate.max(1) as u32;
-        state.eq_params.set_sample_rate(initial_sr);
-        let eq_proc = BiquadEq5Processor::new(Arc::clone(&state.eq_params), initial_sr);
-
-        let callback = AuraOboeCallback {
-            state: Arc::clone(&state),
-            eq: eq_proc,
-            scratch_f64: vec![0.0; 4096],
+        let mut stream = match open_stream_with_mode(
+            &state,
+            target_rate,
+            SharingMode::Exclusive,
+            "exclusivo",
+        ) {
+            Ok(s) => {
+                log::info!("Aura: stream de audio en modo EXCLUSIVO (sin mezclador de Android)");
+                s
+            }
+            Err(e) => {
+                log::warn!("Aura: modo exclusivo no disponible, usando modo compartido: {e}");
+                open_stream_with_mode(&state, target_rate, SharingMode::Shared, "compartido")?
+            }
         };
-
-        let mut stream = AudioStreamBuilder::default()
-            .set_performance_mode(PerformanceMode::LowLatency)
-            .set_sharing_mode(SharingMode::Shared)
-            .set_format::<f32>()
-            .set_channel_count::<Stereo>()
-            .set_sample_rate(target_rate)
-            .set_callback(callback)
-            .open_stream()
-            .map_err(|e| format!("Error abriendo stream Oboe: {e:?}"))?;
 
         let actual_rate = stream.get_sample_rate();
         state.eq_params.set_sample_rate(actual_rate.max(1) as u32);
