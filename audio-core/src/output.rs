@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use oboe::{
-    AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync,
+    AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync, AudioStreamBase,
     AudioStreamBuilder, DataCallbackResult, DefaultStreamValues, Output, PerformanceMode,
     SharingMode, Stereo,
 };
