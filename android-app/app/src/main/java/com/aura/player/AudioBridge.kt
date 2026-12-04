@@ -12,6 +12,8 @@ object AudioBridge {
     external fun nativePlay()
     external fun nativePause()
     external fun nativeSetGain(gain: Double)
+    external fun nativeSetEqBand(band: Int, gainDb: Double)
+    external fun nativeResetEq()
     external fun nativeGetSampleRate(): Int
     external fun nativeGetPositionSeconds(): Double
     external fun nativeGetDurationSeconds(): Double
