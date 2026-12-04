@@ -413,7 +413,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
-    var showEqPanel by remember { mutableStateOf(false) }
     var isUserScrubbing by remember { mutableStateOf(false) }
 
     var allowedFolders by remember { mutableStateOf(loadSavedFolderUris(context)) }
@@ -819,11 +818,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
                         durationSeconds = durationSeconds,
-                        eqGainsDb = eqGainsDb,
-                        showEqPanel = showEqPanel,
-                        onToggleEqPanel = { showEqPanel = !showEqPanel },
-                        onEqBandChange = { band, db -> updateEqBand(band, db) },
-                        onResetEq = { resetEqBands() },
                         onScrubbingChange = { scrubbing -> isUserScrubbing = scrubbing },
                         onProgressChange = { newProg ->
                             progress = newProg
@@ -843,7 +837,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onSkipPrevious = { skipPrevious() },
                         onToggleShuffle = { isShuffle = !isShuffle },
                         onCycleRepeat = { repeatMode = (repeatMode + 1) % 3 },
-                        onPickFolder = { folderPicker.launch(null) },
                         onCollapse = { isNowPlayingExpanded = false }
                     )
                 } else {
@@ -1085,11 +1078,6 @@ private fun ExpandedNowPlayingScreen(
     progress: Float,
     elapsedSeconds: Double,
     durationSeconds: Double,
-    eqGainsDb: List<Float>,
-    showEqPanel: Boolean,
-    onToggleEqPanel: () -> Unit,
-    onEqBandChange: (Int, Float) -> Unit,
-    onResetEq: () -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     onProgressChange: (Float) -> Unit,
     onSeekCommit: (Float) -> Unit,
@@ -1098,11 +1086,9 @@ private fun ExpandedNowPlayingScreen(
     onSkipPrevious: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
-    onPickFolder: () -> Unit,
     onCollapse: () -> Unit
 ) {
     var dragY by remember { mutableFloatStateOf(0f) }
-    val hasActiveEq = eqGainsDb.any { abs(it) > 0.05f }
 
     Column(
         modifier = Modifier
@@ -1135,64 +1121,27 @@ private fun ExpandedNowPlayingScreen(
                     modifier = Modifier.size(28.dp)
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = if (coreReady) "${precisionBits}-BIT DIRECT" else "HI-RES",
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.4.sp
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (showEqPanel || hasActiveEq) SoftAccent.copy(alpha = 0.20f)
-                            else Color.White.copy(alpha = 0.07f)
-                        )
-                        .border(
-                            1.dp,
-                            if (showEqPanel || hasActiveEq) SoftAccent.copy(alpha = 0.55f) else SubtleBorder,
-                            CircleShape
-                        )
-                        .clickable { onToggleEqPanel() }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "EQ 5B",
-                        color = if (showEqPanel || hasActiveEq) SoftAccent else TextSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp
-                    )
-                }
-            }
-            CleanTouchBox(size = 44.dp, onClick = onPickFolder) {
-                Icon(
-                    imageVector = Icons.Outlined.FolderOpen,
-                    contentDescription = "Elegir carpeta",
-                    tint = TextPrimary,
-                    modifier = Modifier.size(23.dp)
-                )
-            }
+            Text(
+                text = if (coreReady) "${precisionBits}-BIT DIRECT" else "HI-RES",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.4.sp
+            )
+            Text(
+                text = audioSpecBadge,
+                color = SoftAccent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.0.sp
+            )
         }
 
-        if (showEqPanel) {
-            Equalizer5BandCard(
-                gainsDb = eqGainsDb,
-                onBandChange = onEqBandChange,
-                onReset = onResetEq
-            )
-        } else {
-            SmokedArtworkCard(
-                isPlaying = isPlaying,
-                artwork = artwork,
-                albumName = albumName
-            )
-        }
+        SmokedArtworkCard(
+            isPlaying = isPlaying,
+            artwork = artwork,
+            albumName = albumName
+        )
 
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -1234,13 +1183,6 @@ private fun ExpandedNowPlayingScreen(
                     text = "%02d:%02d".format(totalSecs / 60, totalSecs % 60),
                     color = TextSecondary,
                     fontSize = 12.sp
-                )
-                Text(
-                    text = audioSpecBadge,
-                    color = TextSecondary.copy(alpha = 0.85f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.2.sp
                 )
                 Text(
                     text = if (durSecs > 0) "%02d:%02d".format(durSecs / 60, durSecs % 60) else "--:--",
