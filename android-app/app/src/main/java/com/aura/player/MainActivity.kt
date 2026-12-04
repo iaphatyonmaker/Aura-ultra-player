@@ -3,17 +3,25 @@ package com.aura.ultraplayer
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -70,27 +78,35 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private val BgDark = Color(0xFF0A0B0E)
-private val DrawerGlassBg = Color(0xFF141720).copy(alpha = 0.88f)
-private val PillGlassStart = Color(0xFF232734).copy(alpha = 0.92f)
-private val PillGlassEnd = Color(0xFF171922).copy(alpha = 0.95f)
-private val CardGlassStart = Color(0xFFFFFFFF).copy(alpha = 0.08f)
-private val CardGlassEnd = Color(0xFFFFFFFF).copy(alpha = 0.025f)
-private val SubtleBorder = Color(0xFFFFFFFF).copy(alpha = 0.12f)
-private val TextPrimary = Color(0xFFF5F7FA)
-private val TextSecondary = Color(0xFF9AA1AE)
-private val SoftAccent = Color(0xFFD6E4F5)
-
+private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
+private val CardGlassEnd = Color(0xFF12151E).copy(alpha = 0.88f)
+private val PillGlassStart = Color(0xFF212634).copy(alpha = 0.88f)
+private val PillGlassEnd = Color(0xFF151822).copy(alpha = 0.94f)
+private val DrawerGlassBg = Color(0xFF131620).copy(alpha = 0.88f)
+private val SubtleBorder = Color.White.copy(alpha = 0.11f)
+private val TextPrimary = Color(0xFFF3F5F8)
+private val TextSecondary = Color(0xFF98A0B0)
+private val SoftAccent = Color(0xFFA7B8D9)
 private val EqBandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+
 private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma")
 
 private enum class LibrarySection(val title: String) {
@@ -139,10 +155,120 @@ private data class CategoryGroup(
     val tracks: List<LibraryTrack>
 )
 
+private object BackgroundLibraryManager {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scanJob: Job? = null
+    private var initialized = false
+
+    private val _tracks = MutableStateFlow<List<LibraryTrack>>(emptyList())
+    val tracks: StateFlow<List<LibraryTrack>> = _tracks.asStateFlow()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    fun ensureLoaded(context: Context, folders: List<Uri>, allowExternalStorage: Boolean) {
+        val appContext = context.applicationContext
+        if (!initialized) {
+            initialized = true
+            val cached = loadCachedTracks(appContext)
+            if (cached.isNotEmpty()) {
+                _tracks.value = cached
+                if (folders.isNotEmpty() && scanJob?.isActive != true) {
+                    startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = false)
+                }
+                return
+            }
+        }
+        if (_tracks.value.isEmpty() && folders.isNotEmpty() && scanJob?.isActive != true) {
+            startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = true)
+        }
+    }
+
+    fun startBackgroundScan(
+        context: Context,
+        folders: List<Uri>,
+        allowExternalStorage: Boolean,
+        showFullBlockingSpinner: Boolean = _tracks.value.isEmpty()
+    ) {
+        val appContext = context.applicationContext
+        scanJob?.cancel()
+        if (folders.isEmpty()) {
+            _tracks.value = emptyList()
+            saveCachedTracks(appContext, emptyList())
+            _isScanning.value = false
+            return
+        }
+        scanJob = appScope.launch {
+            if (showFullBlockingSpinner) {
+                _isScanning.value = true
+            }
+            try {
+                val scanned = scanAllowedFolders(appContext, folders, allowExternalStorage)
+                _tracks.value = scanned
+                saveCachedTracks(appContext, scanned)
+            } finally {
+                _isScanning.value = false
+            }
+        }
+    }
+
+    private fun saveCachedTracks(context: Context, list: List<LibraryTrack>) {
+        val arr = JSONArray()
+        for (t in list) {
+            val obj = JSONObject().apply {
+                put("uri", t.uri.toString())
+                put("folderUri", t.folderUri.toString())
+                put("folderName", t.folderName)
+                put("isExternalStorage", t.isExternalStorage)
+                put("fileName", t.fileName)
+                put("title", t.title)
+                put("artist", t.artist)
+                put("album", t.album)
+                put("genre", t.genre)
+                put("year", t.year)
+            }
+            arr.put(obj)
+        }
+        val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putString("cached_library_tracks_v1", arr.toString()).apply()
+    }
+
+    private fun loadCachedTracks(context: Context): List<LibraryTrack> {
+        val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString("cached_library_tracks_v1", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val loaded = ArrayList<LibraryTrack>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val uri = Uri.parse(obj.getString("uri"))
+                val folderUri = Uri.parse(obj.getString("folderUri"))
+                loaded.add(
+                    LibraryTrack(
+                        uri = uri,
+                        folderUri = folderUri,
+                        folderName = obj.optString("folderName", "Carpeta"),
+                        isExternalStorage = obj.optBoolean("isExternalStorage", false),
+                        fileName = obj.optString("fileName", "Audio"),
+                        title = obj.optString("title", "Sin título"),
+                        artist = obj.optString("artist", ""),
+                        album = obj.optString("album", ""),
+                        genre = obj.optString("genre", ""),
+                        year = obj.optString("year", ""),
+                        artwork = null
+                    )
+                )
+            }
+            loaded
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val coreReady = AudioBridge.nativeInit()
         val precisionBits = if (coreReady) AudioBridge.nativeGetPrecisionBits() else 0
 
@@ -160,7 +286,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
@@ -176,9 +301,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isUserScrubbing by remember { mutableStateOf(false) }
 
     var allowedFolders by remember { mutableStateOf(loadSavedFolderUris(context)) }
-    var allowExternalStorage by remember { mutableStateOf(true) }
-    var allScannedTracks by remember { mutableStateOf(listOf<LibraryTrack>()) }
-    var isScanning by remember { mutableStateOf(false) }
+    var allowExternalStorage by remember { mutableStateOf(loadAllowExternalStorage(context)) }
+    val allScannedTracks by BackgroundLibraryManager.tracks.collectAsState()
+    val isScanning by BackgroundLibraryManager.isScanning.collectAsState()
     var sortOrder by remember { mutableStateOf(SortOrder.TITLE) }
     var selectedCategoryFilter by remember { mutableStateOf<Pair<LibrarySection, String>?>(null) }
 
@@ -189,22 +314,32 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
 
-    fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean) {
+    fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean, forceRescan: Boolean = true) {
         val validFolders = folders.filter { uri ->
             hasReadPermission(context, uri) && (externalAllowed || !isExternalStorageUri(uri))
         }
         allowedFolders = validFolders
         saveFolderUris(context, validFolders)
-
-        scope.launch {
-            isScanning = true
-            allScannedTracks = scanAllowedFolders(context, validFolders, externalAllowed)
-            isScanning = false
+        saveAllowExternalStorage(context, externalAllowed)
+        if (forceRescan) {
+            BackgroundLibraryManager.startBackgroundScan(
+                context = context,
+                folders = validFolders,
+                allowExternalStorage = externalAllowed,
+                showFullBlockingSpinner = allScannedTracks.isEmpty()
+            )
+        } else {
+            BackgroundLibraryManager.ensureLoaded(context, validFolders, externalAllowed)
         }
     }
 
     LaunchedEffect(Unit) {
-        refreshAllowedFoldersAndScan(allowedFolders, allowExternalStorage)
+        val validFolders = allowedFolders.filter { uri ->
+            hasReadPermission(context, uri) && (allowExternalStorage || !isExternalStorageUri(uri))
+        }
+        allowedFolders = validFolders
+        saveFolderUris(context, validFolders)
+        BackgroundLibraryManager.ensureLoaded(context, validFolders, allowExternalStorage)
     }
 
     fun updateDspGain(newGain: Float) {
@@ -239,20 +374,23 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
-        val track = targetQueue[idx]
-
-        // Evita mezclar pistas de memoria externa si no se ha dado permiso o no se tiene acceso
-        if (track.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, track.folderUri))) {
+        val rawTrack = targetQueue[idx]
+        if (rawTrack.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, rawTrack.folderUri))) {
             return
         }
-
+        val trackWithArt = if (rawTrack.artwork != null) {
+            rawTrack
+        } else {
+            val freshMeta = extractTrackMetadata(context, rawTrack.uri, rawTrack.fileName)
+            rawTrack.copy(artwork = freshMeta.artwork)
+        }
         queue = targetQueue
         currentIndex = idx
-        currentTrack = track
+        currentTrack = trackWithArt
         progress = 0f
         elapsedSeconds = 0.0
 
-        val loaded = loadTrackInRust(context, track.uri)
+        val loaded = loadTrackInRust(context, trackWithArt.uri)
         if (loaded) {
             AudioBridge.nativeSetGain(dspGain.toDouble())
             for (i in eqGainsDb.indices) {
@@ -260,7 +398,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            trackFormat = detectAudioFormat(context, track.uri, track.fileName)
+            trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
             durationSeconds = 0.0
@@ -283,19 +421,17 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         treeUri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
-                } catch (_: Exception) {
-                }
+                } catch (_: Exception) {}
             }
             val external = isExternalStorageUri(treeUri)
             val nextExternalAllowed = if (external) true else allowExternalStorage
             allowExternalStorage = nextExternalAllowed
-
             val updated = if (allowedFolders.any { it.toString() == treeUri.toString() }) {
                 allowedFolders
             } else {
                 allowedFolders + treeUri
             }
-            refreshAllowedFoldersAndScan(updated, nextExternalAllowed)
+            refreshAllowedFoldersAndScan(updated, nextExternalAllowed, forceRescan = true)
         }
     }
 
@@ -303,13 +439,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         while (isPlaying) {
             delay(150L)
             if (isUserScrubbing) continue
-
             val realPos = AudioBridge.nativeGetPositionSeconds()
             val realDur = AudioBridge.nativeGetDurationSeconds()
             if (realDur > 0.0) {
                 durationSeconds = realDur
             }
-
             elapsedSeconds = realPos
             if (durationSeconds > 0.0) {
                 progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
@@ -362,18 +496,21 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     val visibleTracks = remember(allScannedTracks, allowExternalStorage, sortOrder, context) {
         val permitted = allScannedTracks.filter { track ->
-            hasReadPermission(context, track.folderUri) &&
-                (allowExternalStorage || !track.isExternalStorage)
+            hasReadPermission(context, track.folderUri) && (allowExternalStorage || !track.isExternalStorage)
         }
         when (sortOrder) {
             SortOrder.TITLE -> permitted.sortedBy { it.title.lowercase(Locale.getDefault()) }
             SortOrder.ARTIST -> permitted.sortedWith(
-                compareBy({ it.artist.ifBlank { "Artista desconocido" }.lowercase(Locale.getDefault()) },
-                    { it.title.lowercase(Locale.getDefault()) })
+                compareBy(
+                    { it.artist.ifBlank { "Artista desconocido" }.lowercase(Locale.getDefault()) },
+                    { it.title.lowercase(Locale.getDefault()) }
+                )
             )
             SortOrder.ALBUM -> permitted.sortedWith(
-                compareBy({ it.album.ifBlank { "Álbum desconocido" }.lowercase(Locale.getDefault()) },
-                    { it.title.lowercase(Locale.getDefault()) })
+                compareBy(
+                    { it.album.ifBlank { "Álbum desconocido" }.lowercase(Locale.getDefault()) },
+                    { it.title.lowercase(Locale.getDefault()) }
+                )
             )
         }
     }
@@ -395,13 +532,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     val currentSubtitle = remember(
-        currentTrack,
-        currentIndex,
-        queue.size,
-        coreReady,
-        precisionBits,
-        trackFormat,
-        sampleRateKhzText
+        currentTrack, currentIndex, queue.size, coreReady, precisionBits, trackFormat, sampleRateKhzText
     ) {
         val track = currentTrack
         if (track == null) {
@@ -497,13 +628,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
                         durationSeconds = durationSeconds,
-                        dspGain = dspGain,
                         eqGainsDb = eqGainsDb,
                         showEqPanel = showEqPanel,
                         onToggleEqPanel = { showEqPanel = !showEqPanel },
                         onEqBandChange = { band, db -> updateEqBand(band, db) },
                         onResetEq = { resetEqBands() },
-                        onDspGainChange = { updateDspGain(it) },
                         onScrubbingChange = { scrubbing -> isUserScrubbing = scrubbing },
                         onProgressChange = { newProg ->
                             progress = newProg
@@ -535,11 +664,14 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         allowExternalStorage = allowExternalStorage,
                         onToggleExternalStorage = { enabled ->
                             allowExternalStorage = enabled
-                            refreshAllowedFoldersAndScan(allowedFolders, enabled)
+                            refreshAllowedFoldersAndScan(allowedFolders, enabled, forceRescan = true)
                         },
                         onRemoveFolder = { folderUri ->
                             val updated = allowedFolders.filterNot { it.toString() == folderUri.toString() }
-                            refreshAllowedFoldersAndScan(updated, allowExternalStorage)
+                            refreshAllowedFoldersAndScan(updated, allowExternalStorage, forceRescan = true)
+                        },
+                        onRescanFolders = {
+                            refreshAllowedFoldersAndScan(allowedFolders, allowExternalStorage, forceRescan = true)
                         },
                         isScanning = isScanning,
                         sortOrder = sortOrder,
@@ -758,13 +890,11 @@ private fun ExpandedNowPlayingScreen(
     progress: Float,
     elapsedSeconds: Double,
     durationSeconds: Double,
-    dspGain: Float,
     eqGainsDb: List<Float>,
     showEqPanel: Boolean,
     onToggleEqPanel: () -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onResetEq: () -> Unit,
-    onDspGainChange: (Float) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     onProgressChange: (Float) -> Unit,
     onSeekCommit: (Float) -> Unit,
@@ -810,7 +940,6 @@ private fun ExpandedNowPlayingScreen(
                     modifier = Modifier.size(28.dp)
                 )
             }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -846,7 +975,6 @@ private fun ExpandedNowPlayingScreen(
                     )
                 }
             }
-
             CleanTouchBox(size = 44.dp, onClick = onPickFolder) {
                 Icon(
                     imageVector = Icons.Outlined.FolderOpen,
@@ -927,15 +1055,10 @@ private fun ExpandedNowPlayingScreen(
             }
         }
 
-        DspGainControlBar(
-            gain = dspGain,
-            onGainChange = onDspGainChange
-        )
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -995,7 +1118,6 @@ private fun Equalizer5BandCard(
     onReset: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1127,7 +1249,6 @@ private fun DspGainControlBar(
                     onGainChange(if (gain > 0.01f) 0f else 1.0f)
                 }
         )
-
         Slider(
             value = gain,
             onValueChange = { raw ->
@@ -1144,7 +1265,6 @@ private fun DspGainControlBar(
                 inactiveTrackColor = Color.White.copy(alpha = 0.16f)
             )
         )
-
         Text(
             text = "$pctText ($dbText)",
             color = if (gain > 1.01f) SoftAccent else TextSecondary,
@@ -1169,6 +1289,7 @@ private fun CollapsedHomeWithPillPlayer(
     allowExternalStorage: Boolean,
     onToggleExternalStorage: (Boolean) -> Unit,
     onRemoveFolder: (Uri) -> Unit,
+    onRescanFolders: () -> Unit,
     isScanning: Boolean,
     sortOrder: SortOrder,
     onCycleSortOrder: () -> Unit,
@@ -1229,22 +1350,18 @@ private fun CollapsedHomeWithPillPlayer(
                 .groupBy { it.artist.ifBlank { "Artista desconocido" } }
                 .map { (k, v) -> CategoryGroup(k, v) }
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
-
             LibrarySection.ALBUMS -> filteredTracks
                 .groupBy { it.album.ifBlank { "Álbum desconocido" } }
                 .map { (k, v) -> CategoryGroup(k, v) }
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
-
             LibrarySection.GENRE -> filteredTracks
                 .groupBy { it.genre.ifBlank { "Sin género" } }
                 .map { (k, v) -> CategoryGroup(k, v) }
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
-
             LibrarySection.YEARS -> filteredTracks
                 .groupBy { it.year.ifBlank { "Sin año" } }
                 .map { (k, v) -> CategoryGroup(k, v) }
                 .sortedByDescending { it.name }
-
             LibrarySection.FOLDERS -> allowedFolders
                 .filter { hasReadPermission(context, it) && (allowExternalStorage || !isExternalStorageUri(it)) }
                 .map { folderUri ->
@@ -1252,7 +1369,6 @@ private fun CollapsedHomeWithPillPlayer(
                     val matching = filteredTracks.filter { it.folderUri.toString() == folderUri.toString() }
                     CategoryGroup(folderLabel, matching)
                 }
-
             else -> emptyList()
         }
     }
@@ -1263,7 +1379,6 @@ private fun CollapsedHomeWithPillPlayer(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Barra superior: 3 puntos a la izquierda, buscar en el centro y 3 puntos con menú a la derecha
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1343,6 +1458,20 @@ private fun CollapsedHomeWithPillPlayer(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text("Reescanear ahora", color = TextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                tint = TextSecondary
+                            )
+                        },
+                        onClick = {
+                            showTopMenu = false
+                            onRescanFolders()
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Ordenar (${sortOrder.label})", color = TextPrimary) },
                         leadingIcon = {
                             Icon(
@@ -1399,7 +1528,6 @@ private fun CollapsedHomeWithPillPlayer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-
                 if (selectedCategoryFilter != null) {
                     Text(
                         text = "Volver",
@@ -1420,7 +1548,6 @@ private fun CollapsedHomeWithPillPlayer(
                     )
                 }
             }
-
             Spacer(modifier = Modifier.height(10.dp))
 
             if (activeSection == LibrarySection.AUDIO_STUDIO) {
@@ -1470,7 +1597,7 @@ private fun CollapsedHomeWithPillPlayer(
                         )
                     }
                 }
-            } else if (isScanning) {
+            } else if (isScanning && filteredTracks.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Escaneando carpetas permitidas...",
@@ -1533,8 +1660,7 @@ private fun CollapsedHomeWithPillPlayer(
                     items(allowedFolders, key = { it.toString() }) { folderUri ->
                         val folderName = getFolderDisplayName(context, folderUri)
                         val external = isExternalStorageUri(folderUri)
-                        val permitted = hasReadPermission(context, folderUri) &&
-                            (allowExternalStorage || !external)
+                        val permitted = hasReadPermission(context, folderUri) && (allowExternalStorage || !external)
                         val countInFolder = tracks.count { it.folderUri.toString() == folderUri.toString() }
 
                         Row(
@@ -1585,9 +1711,7 @@ private fun CollapsedHomeWithPillPlayer(
                         }
                     }
                 }
-            } else if (
-                selectedCategoryFilter == null &&
-                activeSection in setOf(
+            } else if (selectedCategoryFilter == null && activeSection in setOf(
                     LibrarySection.ARTISTS,
                     LibrarySection.ALBUMS,
                     LibrarySection.GENRE,
@@ -1689,7 +1813,6 @@ private fun CollapsedHomeWithPillPlayer(
                                     "$itemFormat • 64-Bit Float"
                                 }
                             }
-
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1703,7 +1826,8 @@ private fun CollapsedHomeWithPillPlayer(
                                         .size(50.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
-                                            if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f)
+                                            if (isCurrent) Color.White.copy(alpha = 0.14f)
+                                            else Color.White.copy(alpha = 0.06f)
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -2220,14 +2344,22 @@ private fun hasReadPermission(context: Context, uri: Uri): Boolean {
 private fun loadSavedFolderUris(context: Context): List<Uri> {
     val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
     val raw = prefs.getStringSet("allowed_folder_uris", emptySet()).orEmpty()
-    return raw.mapNotNull { str ->
-        runCatching { Uri.parse(str) }.getOrNull()
-    }
+    return raw.mapNotNull { str -> runCatching { Uri.parse(str) }.getOrNull() }
 }
 
 private fun saveFolderUris(context: Context, uris: List<Uri>) {
     val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
     prefs.edit().putStringSet("allowed_folder_uris", uris.map { it.toString() }.toSet()).apply()
+}
+
+private fun loadAllowExternalStorage(context: Context): Boolean {
+    val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+    return prefs.getBoolean("allow_external_storage", true)
+}
+
+private fun saveAllowExternalStorage(context: Context, allow: Boolean) {
+    val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+    prefs.edit().putBoolean("allow_external_storage", allow).apply()
 }
 
 private fun getFolderDisplayName(context: Context, folderUri: Uri): String {
@@ -2283,14 +2415,12 @@ private suspend fun scanAllowedFolders(
         val isExternal = isExternalStorageUri(folderUri)
         if (!hasReadPermission(context, folderUri)) continue
         if (isExternal && !allowExternalStorage) continue
-
         val folderName = getFolderDisplayName(context, folderUri)
         val tree = DocumentFile.fromTreeUri(context, folderUri)
         if (tree != null) {
             walkDocument(tree, folderUri, folderName, isExternal)
         }
     }
-
     result
 }
 
@@ -2340,8 +2470,7 @@ private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: Strin
     } finally {
         try {
             retriever.release()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 }
 
@@ -2350,19 +2479,17 @@ private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): Str
         .substringAfterLast('.', missingDelimiterValue = "")
         .uppercase(Locale.US)
         .takeIf { it.isNotBlank() && it.length in 2..5 }
-
     if (fromName != null) {
         return when (fromName) {
             "M4A" -> "ALAC / AAC"
             else -> fromName
         }
     }
-
-    val mimeSubtype = context.contentResolver.getType(uri)
+    val mimeSubtype = runCatching { context.contentResolver.getType(uri) }
+        .getOrNull()
         ?.substringAfter('/')
         ?.uppercase(Locale.US)
         ?.takeIf { it.isNotBlank() && it != "OCTET-STREAM" }
-
     return when (mimeSubtype) {
         "X-FLAC", "FLAC" -> "FLAC"
         "X-WAV", "WAV", "VND.WAVE" -> "WAV"
@@ -2374,7 +2501,8 @@ private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): Str
 
 private fun prepareAudioPathForRust(context: Context, uri: Uri): String? {
     return try {
-        val ext = context.contentResolver.getType(uri)
+        val ext = runCatching { context.contentResolver.getType(uri) }
+            .getOrNull()
             ?.substringAfterLast('/')
             ?.takeIf { it.isNotBlank() && it != "octet-stream" }
             ?: "audio"
