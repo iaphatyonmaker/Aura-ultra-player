@@ -416,6 +416,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     var allowedFolders by remember { mutableStateOf(loadSavedFolderUris(context)) }
     var allowExternalStorage by remember { mutableStateOf(loadAllowExternalStorage(context)) }
+    var persistedReadUris by remember { mutableStateOf(readPersistedReadUriSet(context)) }
+
+    fun refreshPersistedReadUris() {
+        persistedReadUris = readPersistedReadUriSet(context)
+    }
     val allScannedTracks by BackgroundLibraryManager.tracks.collectAsState()
     val isScanning by BackgroundLibraryManager.isScanning.collectAsState()
     var sortOrder by remember { mutableStateOf(SortOrder.TITLE) }
@@ -429,6 +434,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
 
     fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean, forceRescan: Boolean = true) {
+        refreshPersistedReadUris()
         val validFolders = folders.filter { uri ->
             hasReadPermission(context, uri) && (externalAllowed || !isExternalStorageUri(uri))
         }
@@ -448,6 +454,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     LaunchedEffect(Unit) {
+        refreshPersistedReadUris()
         val validFolders = allowedFolders.filter { uri ->
             hasReadPermission(context, uri) && (allowExternalStorage || !isExternalStorageUri(uri))
         }
@@ -653,9 +660,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    val visibleTracks = remember(allScannedTracks, allowExternalStorage, sortOrder, context) {
+    val visibleTracks = remember(allScannedTracks, allowExternalStorage, sortOrder, persistedReadUris) {
         val permitted = allScannedTracks.filter { track ->
-            hasReadPermission(context, track.folderUri) && (allowExternalStorage || !track.isExternalStorage)
+            track.folderUri.toString() in persistedReadUris && (allowExternalStorage || !track.isExternalStorage)
         }
         when (sortOrder) {
             SortOrder.TITLE -> permitted.sortedBy { it.title.lowercase(Locale.getDefault()) }
@@ -2491,6 +2498,17 @@ private fun isExternalStorageUri(uri: Uri): Boolean {
     }
     val root = docId.substringBefore(':').lowercase(Locale.US)
     return root.isNotBlank() && root != "primary" && root != "raw"
+}
+
+private fun readPersistedReadUriSet(context: Context): Set<String> {
+    return try {
+        context.contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission }
+            .map { it.uri.toString() }
+            .toSet()
+    } catch (_: Exception) {
+        emptySet()
+    }
 }
 
 private fun hasReadPermission(context: Context, uri: Uri): Boolean {
