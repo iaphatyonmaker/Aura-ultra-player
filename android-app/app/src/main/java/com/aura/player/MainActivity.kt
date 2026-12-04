@@ -390,6 +390,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         savePlaybackState(applicationContext)
+        try {
+            AudioBridge.nativePause()
+        } catch (_: Throwable) {
+        }
     }
 }
 
@@ -477,8 +481,16 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             val loaded = loadTrackInRust(context, track.uri)
             if (loaded) {
                 AudioBridge.nativeSeekToSeconds(saved.elapsed)
+                AudioBridge.nativeSetGain(dspGain.toDouble())
+                for (i in eqGainsDb.indices) {
+                    AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
+                }
             }
             loaded
+        }
+        if (engineLoaded) {
+            sampleRateHz = AudioBridge.nativeGetSampleRate()
+            trackFormat = detectAudioFormat(context, track.uri, track.fileName)
         }
         if (engineLoaded && saved.wasPlaying) {
             AudioBridge.nativePlay()
