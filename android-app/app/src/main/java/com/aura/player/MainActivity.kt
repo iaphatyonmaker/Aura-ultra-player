@@ -481,7 +481,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             loaded
         }
         if (engineLoaded && saved.wasPlaying) {
-            setPlaybackPlaying(true)
+            AudioBridge.nativePlay()
+            isPlaying = true
+            PlaybackStateHolder.wasPlaying = true
         }
     }
 
