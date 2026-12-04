@@ -4,17 +4,19 @@ use std::sync::{
 };
 
 use oboe::{
-    AudioOutputCallback, AudioOutputStream, AudioOutputStreamSafe, AudioStream, AudioStreamAsync,
-    AudioStreamBase, AudioStreamBuilder, DataCallbackResult, DefaultStreamValues, Output,
-    PerformanceMode, SharingMode, Stereo,
+    AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync,
+    AudioStreamBuilder, DataCallbackResult, DefaultStreamValues, Output, PerformanceMode,
+    SharingMode, Stereo,
 };
 
 use crate::decoder::SymphoniaRingPlayer;
+use crate::eq::{BiquadEq5Processor, SharedEqParams};
 
 /// Estado compartido entre el hilo de control (JNI) y el callback en tiempo real de Oboe.
 pub struct PlaybackState {
     pub player: Mutex<Option<SymphoniaRingPlayer>>,
     pub is_playing: AtomicBool,
+    pub eq_params: Arc<SharedEqParams>,
     /// Ganancia maestra en formato de bits de f64 para operaciones atómicas sin bloqueos.
     master_gain_bits: AtomicU64,
     /// Contador de frames reproducidos para calcular la posición actual en segundos.
@@ -26,6 +28,7 @@ impl PlaybackState {
         Arc::new(Self {
             player: Mutex::new(None),
             is_playing: AtomicBool::new(false),
+            eq_params: SharedEqParams::new(48_000),
             master_gain_bits: AtomicU64::new(1.0_f64.to_bits()),
             frames_played: AtomicU64::new(0),
         })
@@ -60,6 +63,7 @@ impl PlaybackState {
 
 struct AuraOboeCallback {
     state: Arc<PlaybackState>,
+    eq: BiquadEq5Processor,
     scratch_f64: Vec<f64>,
 }
 
@@ -108,8 +112,11 @@ impl AudioOutputCallback for AuraOboeCallback {
         let frames_read = read_samples / 2;
 
         for i in 0..frames_read {
-            let left_64 = (self.scratch_f64[i * 2] * gain).clamp(-1.0, 1.0);
-            let right_64 = (self.scratch_f64[i * 2 + 1] * gain).clamp(-1.0, 1.0);
+            let raw_l = self.scratch_f64[i * 2];
+            let raw_r = self.scratch_f64[i * 2 + 1];
+            let (eq_l, eq_r) = self.eq.process_frame(raw_l, raw_r);
+            let left_64 = (eq_l * gain).clamp(-1.0, 1.0);
+            let right_64 = (eq_r * gain).clamp(-1.0, 1.0);
             audio_data[i] = (left_64 as f32, right_64 as f32);
         }
 
@@ -138,8 +145,13 @@ impl OboeEngine {
             .filter(|&r| r > 0)
             .unwrap_or_else(|| DefaultStreamValues::get_sample_rate().max(48_000));
 
+        let initial_sr = target_rate.max(1) as u32;
+        state.eq_params.set_sample_rate(initial_sr);
+        let eq_proc = BiquadEq5Processor::new(Arc::clone(&state.eq_params), initial_sr);
+
         let callback = AuraOboeCallback {
-            state,
+            state: Arc::clone(&state),
+            eq: eq_proc,
             scratch_f64: vec![0.0; 4096],
         };
 
@@ -154,6 +166,7 @@ impl OboeEngine {
             .map_err(|e| format!("Error abriendo stream Oboe: {e:?}"))?;
 
         let actual_rate = stream.get_sample_rate();
+        state.eq_params.set_sample_rate(actual_rate.max(1) as u32);
 
         stream
             .start()
