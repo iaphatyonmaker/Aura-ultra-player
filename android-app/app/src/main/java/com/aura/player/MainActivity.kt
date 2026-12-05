@@ -660,6 +660,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
+    var playRequestGeneration = 0
+    val playLoadLock = Any()
+
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
         val rawTrack = targetQueue[idx]
@@ -675,24 +678,34 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         progress = 0f
         elapsedSeconds = 0.0
 
-        val loaded = loadTrackInRust(context, trackWithArt.uri)
-        if (loaded) {
-            AudioBridge.nativeSetGain(dspGain.toDouble())
-            for (i in eqGainsDb.indices) {
-                AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
+        val generation = synchronized(playLoadLock) { ++playRequestGeneration }
+        val appContext = context.applicationContext
+        val trackUri = trackWithArt.uri
+        val trackName = trackWithArt.fileName
+        Thread {
+            synchronized(playLoadLock) {
+                if (generation != playRequestGeneration) return@Thread
+                val loaded = loadTrackInRust(appContext, trackUri)
+                if (generation != playRequestGeneration) return@Thread
+                if (loaded) {
+                    AudioBridge.nativeSetGain(dspGain.toDouble())
+                    for (i in eqGainsDb.indices) {
+                        AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
+                    }
+                    durationSeconds = AudioBridge.nativeGetDurationSeconds()
+                    sampleRateHz = AudioBridge.nativeGetSampleRate()
+                    bitDepth = AudioBridge.nativeGetBitDepth()
+                    realFormat = AudioBridge.nativeGetCodecName()
+                    trackFormat = detectAudioFormat(appContext, trackUri, trackName)
+                    setPlaybackPlaying(true)
+                } else {
+                    durationSeconds = 0.0
+                    sampleRateHz = 0
+                    trackFormat = "LOSSLESS"
+                    setPlaybackPlaying(false)
+                }
             }
-            durationSeconds = AudioBridge.nativeGetDurationSeconds()
-            sampleRateHz = AudioBridge.nativeGetSampleRate()
-            bitDepth = AudioBridge.nativeGetBitDepth()
-            realFormat = AudioBridge.nativeGetCodecName()
-            trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
-            setPlaybackPlaying(true)
-        } else {
-            durationSeconds = 0.0
-            sampleRateHz = 0
-            trackFormat = "LOSSLESS"
-            setPlaybackPlaying(false)
-        }
+        }.start()
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -3264,23 +3277,25 @@ class AuraPlaybackService : Service() {
     }
 
     private fun postProgressNotification() {
-        try {
-            val assets = currentNotificationInfo()
-            notificationManager.notify(
-                NOTIF_ID,
-                buildNotification(
-                    assets.title,
-                    assets.artist,
-                    isCurrentlyPlaying(),
-                    assets.artwork,
-                    assets.blurred,
-                    (nativePositionSeconds() * 1000).toLong(),
-                    (nativeDurationSeconds() * 1000).toLong()
+        Thread {
+            try {
+                val assets = currentNotificationInfo()
+                notificationManager.notify(
+                    NOTIF_ID,
+                    buildNotification(
+                        assets.title,
+                        assets.artist,
+                        isCurrentlyPlaying(),
+                        assets.artwork,
+                        assets.blurred,
+                        (nativePositionSeconds() * 1000).toLong(),
+                        (nativeDurationSeconds() * 1000).toLong()
+                    )
                 )
-            )
-        } catch (t: Throwable) {
-            recordServiceError(applicationContext, t)
-        }
+            } catch (t: Throwable) {
+                recordServiceError(applicationContext, t)
+            }
+        }.start()
     }
 
     private fun handlePlayCommand() {
@@ -3550,6 +3565,16 @@ class AuraPlaybackService : Service() {
     }
 
     private fun refreshNotification() {
+        Thread {
+            try {
+                refreshNotificationBlocking()
+            } catch (t: Throwable) {
+                recordServiceError(applicationContext, t)
+            }
+        }.start()
+    }
+
+    private fun refreshNotificationBlocking() {
         val session = mediaSession ?: return
         try {
         val playing = isCurrentlyPlaying()
@@ -3703,13 +3728,7 @@ class AuraPlaybackService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
         lastNotifKey = null
-        Thread {
-            try {
-                refreshNotification()
-            } catch (t: Throwable) {
-                recordServiceError(applicationContext, t)
-            }
-        }.start()
+        refreshNotification()
     }
 
     private fun minimalNotification(): Notification {
