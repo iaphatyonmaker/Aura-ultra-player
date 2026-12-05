@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -530,8 +528,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
         if (engineLoaded) {
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            bitDepth = AudioBridge.nativeGetBitDepth().takeIf { it > 0 }
-                ?: detectBitDepthFallback(context, track.uri)
+            bitDepth = AudioBridge.nativeGetBitDepth()
             trackFormat = detectAudioFormat(context, track.uri, track.fileName)
         }
         if (engineLoaded && saved.wasPlaying) {
@@ -595,8 +592,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            bitDepth = AudioBridge.nativeGetBitDepth().takeIf { it > 0 }
-                ?: detectBitDepthFallback(context, trackWithArt.uri)
+            bitDepth = AudioBridge.nativeGetBitDepth()
             trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
@@ -1436,8 +1432,8 @@ private fun ShimmeringGoldFormatBadge(badge: String) {
             0.60f to Color(0xFF8A6A1F),
             1.00f to Color(0xFF8A6A1F)
         ),
-        start = Offset(x = -300f + 370f * shimmer, y = 0f),
-        end = Offset(x = 100f + 370f * shimmer, y = 40f)
+        start = Offset(x = -350f + 440f * shimmer, y = 0f),
+        end = Offset(x = 150f + 440f * shimmer, y = 40f)
     )
     val frameBrush = goldBrush
     Row(
@@ -2921,28 +2917,6 @@ private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 512): ImageBitmap
     }
     val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
-}
-
-private fun detectBitDepthFallback(context: Context, uri: Uri): Int {
-    return try {
-        val extractor = MediaExtractor()
-        extractor.setDataSource(context, uri, null)
-        var bits = 0
-        for (i in 0 until extractor.trackCount) {
-            val format = extractor.getTrackFormat(i)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-            if (mime.startsWith("audio/")) {
-                if (format.containsKey(MediaFormat.KEY_BITS_PER_SAMPLE)) {
-                    bits = format.getInteger(MediaFormat.KEY_BITS_PER_SAMPLE)
-                }
-                break
-            }
-        }
-        extractor.release()
-        bits
-    } catch (_: Exception) {
-        0
-    }
 }
 
 private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): String {
