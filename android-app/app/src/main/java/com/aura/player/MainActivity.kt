@@ -10,6 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -3052,6 +3058,8 @@ class AuraPlaybackService : Service() {
     private var lastProgressPostMs = 0L
     private var cachedArtworkUri: String? = null
     private var cachedArtwork: Bitmap? = null
+    private var cachedRoundedUri: String? = null
+    private var cachedRounded: Bitmap? = null
     private val handler = Handler(Looper.getMainLooper())
     private val notificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -3282,9 +3290,79 @@ class AuraPlaybackService : Service() {
             val bmp = track?.let { loadArtworkFromDisk(applicationContext, it.uri, 512)?.asAndroidBitmap() }
             cachedArtworkUri = uri
             cachedArtwork = bmp
+            cachedRoundedUri = null
+            cachedRounded = null
             bmp
         }
-        return Triple(title, artist, artwork)
+        val rounded = if (uri != null && uri == cachedRoundedUri) {
+            cachedRounded
+        } else {
+            val bmp = artwork?.let { src ->
+                roundedBitmap(src, 20f * resources.displayMetrics.density)
+            }
+            cachedRoundedUri = uri
+            cachedRounded = bmp
+            bmp
+        }
+        return Triple(title, artist, rounded)
+    }
+
+    private fun roundedBitmap(src: Bitmap, radiusPx: Float): Bitmap = try {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawRoundRect(
+            RectF(0f, 0f, src.width.toFloat(), src.height.toFloat()),
+            radiusPx,
+            radiusPx,
+            paint
+        )
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        out
+    } catch (_: Exception) {
+        src
+    }
+
+    private fun dominantColor(bitmap: Bitmap): Int? = try {
+        val small = Bitmap.createScaledBitmap(bitmap, 10, 10, true)
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        var n = 0L
+        for (y in 0 until 10) {
+            for (x in 0 until 10) {
+                val c = small.getPixel(x, y)
+                val cr = c shr 16 and 0xFF
+                val cg = c shr 8 and 0xFF
+                val cb = c and 0xFF
+                val mx = maxOf(cr, cg, cb)
+                val mn = minOf(cr, cg, cb)
+                if (mx - mn > 24 && mx > 60) {
+                    r += cr
+                    g += cg
+                    b += cb
+                    n++
+                }
+            }
+        }
+        if (n > 0) {
+            Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+        } else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun lighten(color: Int, fraction: Float = 0.45f): Int = Color.rgb(
+        (Color.red(color) * (1f - fraction) + 255f * fraction).toInt(),
+        (Color.green(color) * (1f - fraction) + 255f * fraction).toInt(),
+        (Color.blue(color) * (1f - fraction) + 255f * fraction).toInt()
+    )
+
+    private fun formatTime(ms: Long): String {
+        if (ms <= 0) return "0:00"
+        val totalSeconds = ms / 1000
+        return String.format(Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
     }
 
     private fun refreshNotification() {
@@ -3374,6 +3452,10 @@ class AuraPlaybackService : Service() {
             val rv = RemoteViews(packageName, R.layout.notification_media)
             rv.setTextViewText(R.id.notif_title, title)
             rv.setTextViewText(R.id.notif_artist, artist)
+            rv.setTextColor(R.id.notif_title, 0xFFF3F5F8.toInt())
+            rv.setTextColor(R.id.notif_artist, artwork?.let { lighten(dominantColor(it) ?: 0xFF98A0B0.toInt()) } ?: 0xFF98A0B0.toInt())
+            rv.setTextColor(R.id.notif_time_elapsed, 0xFF98A0B0.toInt())
+            rv.setTextColor(R.id.notif_time_total, 0xFF98A0B0.toInt())
             if (artwork != null) {
                 rv.setImageViewBitmap(R.id.notif_artwork, artwork)
             } else {
@@ -3383,6 +3465,9 @@ class AuraPlaybackService : Service() {
                 R.id.notif_toggle,
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
             )
+            rv.setInt(R.id.notif_prev, "setColorFilter", 0xFFE6E9F0.toInt())
+            rv.setInt(R.id.notif_toggle, "setColorFilter", 0xFFFFD54A.toInt())
+            rv.setInt(R.id.notif_next, "setColorFilter", 0xFFE6E9F0.toInt())
             rv.setProgressBar(
                 R.id.notif_progress,
                 1000,
@@ -3391,6 +3476,8 @@ class AuraPlaybackService : Service() {
                 } else 0,
                 false
             )
+            rv.setTextViewText(R.id.notif_time_elapsed, formatTime(positionMs))
+            rv.setTextViewText(R.id.notif_time_total, formatTime(durationMs))
             rv.setOnClickPendingIntent(R.id.notif_prev, prevPi)
             rv.setOnClickPendingIntent(R.id.notif_toggle, togglePi)
             rv.setOnClickPendingIntent(R.id.notif_next, nextPi)
