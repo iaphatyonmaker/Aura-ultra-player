@@ -3234,7 +3234,7 @@ class AuraPlaybackService : Service() {
             lastStateSaveMs = now
             savePlaybackState(applicationContext)
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && playing && now - lastProgressPostMs >= 1000L) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && playing && now - lastProgressPostMs >= 1000L) {
             lastProgressPostMs = now
             val (title, artist, artwork) = currentNotificationInfo()
             notificationManager.notify(
@@ -3357,7 +3357,7 @@ class AuraPlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             builder.addAction(android.R.drawable.ic_media_previous, "Previous", prevPi)
             builder.addAction(
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
