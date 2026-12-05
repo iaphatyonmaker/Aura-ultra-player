@@ -16,6 +16,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -78,6 +79,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -1126,15 +1129,11 @@ private fun ExpandedNowPlayingScreen(
                 color = TextSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.4.sp
+                letterSpacing = 1.4.sp,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.Center
             )
-            Text(
-                text = audioSpecBadge,
-                color = SoftAccent,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.0.sp
-            )
+            Spacer(modifier = Modifier.width(44.dp))
         }
 
         SmokedArtworkCard(
@@ -1184,6 +1183,7 @@ private fun ExpandedNowPlayingScreen(
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
+                ShimmeringGoldFormatBadge(badge = audioSpecBadge)
                 Text(
                     text = if (durSecs > 0) "%02d:%02d".format(durSecs / 60, durSecs % 60) else "--:--",
                     color = TextSecondary,
@@ -1244,6 +1244,50 @@ private fun ExpandedNowPlayingScreen(
                     modifier = Modifier.size(22.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ShimmeringGoldFormatBadge(badge: String) {
+    val shimmer = rememberInfiniteTransition(label = "goldShimmer").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "goldShimmerProgress"
+    ).value
+    val formatName = badge.substringBefore(" • ")
+    val rest = if (badge.contains(" • ")) " • " + badge.substringAfter(" • ") else ""
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = formatName,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.2.sp,
+            style = TextStyle(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF8A6A1F),
+                        Color(0xFFFFD54A),
+                        Color(0xFFFFF6C8),
+                        Color(0xFFFFD54A),
+                        Color(0xFF8A6A1F)
+                    ),
+                    start = Offset(x = -140f + 340f * shimmer, y = 10f),
+                    end = Offset(x = 20f + 340f * shimmer, y = 54f)
+                )
+            )
+        )
+        if (rest.isNotEmpty()) {
+            Text(
+                text = rest,
+                color = TextSecondary,
+                fontSize = 10.sp,
+                letterSpacing = 1.2.sp
+            )
         }
     }
 }
