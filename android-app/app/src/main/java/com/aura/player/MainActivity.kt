@@ -2418,7 +2418,7 @@ private fun SwayFloatingPillMiniPlayer(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)
             .shadow(
                 elevation = 6.dp,
                 shape = RoundedCornerShape(32.dp),
