@@ -139,8 +139,7 @@ import kotlin.math.sin
 private val BgDark = Color(0xFF0A0B0E)
 private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
 private val CardGlassEnd = Color(0xFF12151E).copy(alpha = 0.88f)
-private val PillGlassStart = Color(0xFF212634).copy(alpha = 0.88f)
-private val PillGlassEnd = Color(0xFF151822).copy(alpha = 0.94f)
+private val PillSolidDark = Color(0xFF0A0B0E).copy(alpha = 0.86f)
 private val DrawerGlassBg = Color(0xFF131620).copy(alpha = 0.88f)
 private val SubtleBorder = Color.White.copy(alpha = 0.11f)
 private val TextPrimary = Color(0xFFF3F5F8)
@@ -1866,7 +1865,6 @@ private fun CollapsedHomeWithPillPlayer(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         Row(
             modifier = Modifier
@@ -2411,20 +2409,16 @@ private fun SwayFloatingPillMiniPlayer(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp)
+            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp)
             .shadow(
-                elevation = 18.dp,
-                shape = CircleShape,
+                elevation = 12.dp,
+                shape = RoundedCornerShape(20.dp),
                 ambientColor = Color.Black,
                 spotColor = Color.Black
             )
-            .clip(CircleShape)
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(PillGlassStart, PillGlassEnd)
-                )
-            )
-            .border(1.dp, SubtleBorder, CircleShape)
+            .clip(RoundedCornerShape(20.dp))
+            .background(PillSolidDark)
+            .border(1.dp, SubtleBorder, RoundedCornerShape(20.dp))
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { dragUp = 0f },
@@ -2435,7 +2429,7 @@ private fun SwayFloatingPillMiniPlayer(
                 )
             }
             .clickable { onExpand() }
-            .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
