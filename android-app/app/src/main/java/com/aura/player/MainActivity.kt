@@ -139,7 +139,7 @@ import kotlin.math.sin
 private val BgDark = Color(0xFF0A0B0E)
 private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
 private val CardGlassEnd = Color(0xFF12151E).copy(alpha = 0.88f)
-private val PillGlassLight = Color.White.copy(alpha = 0.09f)
+
 private val DrawerGlassBg = Color(0xFF131620).copy(alpha = 0.88f)
 private val SubtleBorder = Color.White.copy(alpha = 0.11f)
 private val TextPrimary = Color(0xFFF3F5F8)
@@ -2406,19 +2406,18 @@ private fun SwayFloatingPillMiniPlayer(
         }
     }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp)
             .shadow(
-                elevation = 12.dp,
-                shape = RoundedCornerShape(12.dp),
+                elevation = 6.dp,
+                shape = RoundedCornerShape(32.dp),
                 ambientColor = Color.Black,
                 spotColor = Color.Black
             )
-            .clip(RoundedCornerShape(12.dp))
-            .background(PillGlassLight)
-            .border(1.dp, SubtleBorder, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(32.dp))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(32.dp))
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { dragUp = 0f },
@@ -2429,9 +2428,13 @@ private fun SwayFloatingPillMiniPlayer(
                 )
             }
             .clickable { onExpand() }
-            .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
+        BlurredCoverBackdrop(artwork = artwork, darkAlpha = 0.55f)
+        Row(
+            modifier = Modifier
+                .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -2508,6 +2511,7 @@ private fun SwayFloatingPillMiniPlayer(
                 tint = TextPrimary,
                 modifier = Modifier.size(21.dp)
             )
+        }
         }
     }
 }
