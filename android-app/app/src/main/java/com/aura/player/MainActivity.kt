@@ -1292,7 +1292,7 @@ private fun BlurredCoverBackdrop(artwork: ImageBitmap?) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(BgDark.copy(alpha = 0.80f))
+                        .background(BgDark.copy(alpha = 0.85f))
                 )
             }
         }
