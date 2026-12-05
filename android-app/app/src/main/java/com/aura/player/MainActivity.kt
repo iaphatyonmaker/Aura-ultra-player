@@ -371,14 +371,36 @@ private fun showLastCrashIfAny(context: Context) {
     try {
         val file = context.getFileStreamPath("aura_crash.txt")
         if (file.exists()) {
-            val text = file.readText().take(200)
+            val text = file.readText().take(500)
             file.delete()
-            android.widget.Toast.makeText(
-                context,
-                "Aura capturó un error: $text",
-                android.widget.Toast.LENGTH_LONG
-            ).show()
+            android.app.AlertDialog.Builder(context)
+                .setTitle("Aura — diagnóstico")
+                .setMessage(text)
+                .setPositiveButton("Cerrar", null)
+                .show()
         }
+    } catch (_: Exception) {
+    }
+}
+
+private fun recordServiceError(context: Context, throwable: Throwable) {
+    try {
+        val text = buildString {
+            append("[svc] ")
+            append(throwable.javaClass.name)
+            append(": ")
+            append(throwable.message ?: "(sin mensaje)")
+            append('\n')
+            throwable.stackTrace.take(6).forEach {
+                append("  at ")
+                append(it.toString())
+                append('\n')
+            }
+            append('\n')
+        }
+        val file = context.getFileStreamPath("aura_crash.txt")
+        val existing = if (file.exists()) file.readText() else ""
+        file.writeText((text + existing).take(6000))
     } catch (_: Exception) {
     }
 }
@@ -3126,7 +3148,8 @@ class AuraPlaybackService : Service() {
         override fun run() {
             try {
                 pollPlayback()
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
+                recordServiceError(applicationContext, t)
             }
             handler.postDelayed(this, 500L)
         }
@@ -3183,7 +3206,8 @@ class AuraPlaybackService : Service() {
             }
             startForegroundCompat()
             refreshNotification()
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            recordServiceError(applicationContext, t)
             try {
                 createChannel()
                 ServiceCompat.startForeground(
@@ -3192,7 +3216,7 @@ class AuraPlaybackService : Service() {
                     minimalNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                 )
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         return START_STICKY
@@ -3240,8 +3264,8 @@ class AuraPlaybackService : Service() {
     }
 
     private fun postProgressNotification() {
-        val assets = currentNotificationInfo()
         try {
+            val assets = currentNotificationInfo()
             notificationManager.notify(
                 NOTIF_ID,
                 buildNotification(
@@ -3254,7 +3278,8 @@ class AuraPlaybackService : Service() {
                     (nativeDurationSeconds() * 1000).toLong()
                 )
             )
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            recordServiceError(applicationContext, t)
         }
     }
 
@@ -3343,7 +3368,8 @@ class AuraPlaybackService : Service() {
             }
             savePlaybackState(appContext)
             handler.post { refreshNotification() }
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            recordServiceError(appContext, t)
         }
         }.start()
     }
@@ -3526,6 +3552,7 @@ class AuraPlaybackService : Service() {
     private fun refreshNotification() {
         val session = mediaSession ?: return
         try {
+        try {
         val playing = isCurrentlyPlaying()
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
@@ -3558,9 +3585,10 @@ class AuraPlaybackService : Service() {
                     durationMs
                 )
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            recordServiceError(applicationContext, t)
         }
     }
 
@@ -3676,7 +3704,13 @@ class AuraPlaybackService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
         lastNotifKey = null
-        handler.post { refreshNotification() }
+        Thread {
+            try {
+                refreshNotification()
+            } catch (t: Throwable) {
+                recordServiceError(applicationContext, t)
+            }
+        }.start()
     }
 
     private fun minimalNotification(): Notification {
