@@ -201,16 +201,18 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetBitDepth(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetCodecName(
-    _env: JNIEnv,
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetCodecName<
+    'local,
+>(
+    env: JNIEnv<'local>,
     _class: JClass,
-) -> JString {
+) -> JString<'local> {
     let name = if let Ok(ctrl) = get_controller().lock() {
         ctrl.track_codec_name.clone()
     } else {
         String::new()
     };
-    _env.new_string(name).unwrap().into()
+    env.new_string(name).unwrap().into()
 }
 
 #[no_mangle]
