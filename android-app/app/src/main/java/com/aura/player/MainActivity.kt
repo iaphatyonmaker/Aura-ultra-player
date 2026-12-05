@@ -11,7 +11,6 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -3347,16 +3346,16 @@ class AuraPlaybackService : Service() {
             }
         }
         if (n > 0) {
-            Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+            android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
         } else null
     } catch (_: Exception) {
         null
     }
 
-    private fun lighten(color: Int, fraction: Float = 0.45f): Int = Color.rgb(
-        (Color.red(color) * (1f - fraction) + 255f * fraction).toInt(),
-        (Color.green(color) * (1f - fraction) + 255f * fraction).toInt(),
-        (Color.blue(color) * (1f - fraction) + 255f * fraction).toInt()
+    private fun lighten(color: Int, fraction: Float = 0.45f): Int = android.graphics.Color.rgb(
+        (android.graphics.Color.red(color) * (1f - fraction) + 255f * fraction).toInt(),
+        (android.graphics.Color.green(color) * (1f - fraction) + 255f * fraction).toInt(),
+        (android.graphics.Color.blue(color) * (1f - fraction) + 255f * fraction).toInt()
     )
 
     private fun formatTime(ms: Long): String {
