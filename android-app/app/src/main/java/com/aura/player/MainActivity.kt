@@ -777,6 +777,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         label = "contentBlur"
     )
 
+    val currentArtwork = currentTrack?.let { rememberTrackArtwork(it, allowExtract = true, maxDim = 512) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
@@ -784,6 +786,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 .background(BgDark)
                 .blur(contentBlurRadius)
         ) {
+            BlurredCoverBackdrop(artwork = currentArtwork)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -825,7 +828,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         trackName = currentTrackName,
                         subtitle = currentSubtitle,
                         albumName = currentTrack?.album.orEmpty(),
-                        artwork = currentTrack?.let { rememberTrackArtwork(it, allowExtract = true, maxDim = 512) },
+                        artwork = currentArtwork,
                         audioSpecBadge = audioSpecBadge,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
