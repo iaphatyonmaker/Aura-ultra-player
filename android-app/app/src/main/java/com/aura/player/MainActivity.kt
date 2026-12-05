@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.media.MediaMetadataRetriever
+import android.widget.RemoteViews
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
@@ -3048,6 +3049,9 @@ class AuraPlaybackService : Service() {
     private var lastAdvanceMs = 0L
     private var lastKnownUri: String? = null
     private var lastNotifKey: String? = null
+    private var lastProgressPostMs = 0L
+    private var cachedArtworkUri: String? = null
+    private var cachedArtwork: Bitmap? = null
     private val handler = Handler(Looper.getMainLooper())
     private val notificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -3230,6 +3234,14 @@ class AuraPlaybackService : Service() {
             lastStateSaveMs = now
             savePlaybackState(applicationContext)
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && playing && now - lastProgressPostMs >= 1000L) {
+            lastProgressPostMs = now
+            val (title, artist, artwork) = currentNotificationInfo()
+            notificationManager.notify(
+                NOTIF_ID,
+                buildNotification(title, artist, playing, artwork, (pos * 1000).toLong(), (dur * 1000).toLong())
+            )
+        }
         updateSessionState(playing, pos, dur)
     }
 
@@ -3263,7 +3275,15 @@ class AuraPlaybackService : Service() {
         val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
         val title = busMeta?.title?.takeIf { it.isNotBlank() } ?: track?.title ?: "Aura Ultra Player"
         val artist = busMeta?.artist ?: track?.artist ?: ""
-        val artwork = track?.let { loadArtworkFromDisk(applicationContext, it.uri, 512)?.asAndroidBitmap() }
+        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
+        val artwork = if (uri != null && uri == cachedArtworkUri) {
+            cachedArtwork
+        } else {
+            val bmp = track?.let { loadArtworkFromDisk(applicationContext, it.uri, 512)?.asAndroidBitmap() }
+            cachedArtworkUri = uri
+            cachedArtwork = bmp
+            bmp
+        }
         return Triple(title, artist, artwork)
     }
 
@@ -3288,10 +3308,20 @@ class AuraPlaybackService : Service() {
                 .apply { artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
                 .build()
         )
-        notificationManager.notify(NOTIF_ID, buildNotification(title, artist, playing, artwork))
+        notificationManager.notify(
+            NOTIF_ID,
+            buildNotification(title, artist, playing, artwork, (pos * 1000).toLong(), durationMs)
+        )
     }
 
-    private fun buildNotification(title: String, artist: String, playing: Boolean, artwork: Bitmap?): Notification {
+    private fun buildNotification(
+        title: String,
+        artist: String,
+        playing: Boolean,
+        artwork: Bitmap?,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L
+    ): Notification {
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val contentPi = PendingIntent.getActivity(
             this,
@@ -3327,18 +3357,46 @@ class AuraPlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(android.R.drawable.ic_media_previous, "Previous", prevPi)
-            .addAction(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.addAction(android.R.drawable.ic_media_previous, "Previous", prevPi)
+            builder.addAction(
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                 if (playing) "Pause" else "Play",
                 togglePi
             )
-            .addAction(android.R.drawable.ic_media_next, "Next", nextPi)
-            .setStyle(
+            builder.addAction(android.R.drawable.ic_media_next, "Next", nextPi)
+            builder.setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
+        } else {
+            val rv = RemoteViews(packageName, R.layout.notification_media)
+            rv.setTextViewText(R.id.notif_title, title)
+            rv.setTextViewText(R.id.notif_artist, artist)
+            if (artwork != null) {
+                rv.setImageViewBitmap(R.id.notif_artwork, artwork)
+            } else {
+                rv.setImageViewResource(R.id.notif_artwork, android.R.drawable.sym_def_app_icon)
+            }
+            rv.setImageViewResource(
+                R.id.notif_toggle,
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            )
+            rv.setProgressBar(
+                R.id.notif_progress,
+                1000,
+                if (durationMs > 0) {
+                    ((positionMs * 1000L / durationMs).toInt()).coerceIn(0, 1000)
+                } else 0,
+                false
+            )
+            rv.setOnClickPendingIntent(R.id.notif_prev, prevPi)
+            rv.setOnClickPendingIntent(R.id.notif_toggle, togglePi)
+            rv.setOnClickPendingIntent(R.id.notif_next, nextPi)
+            builder.setCustomContentView(rv)
+            builder.setCustomBigContentView(rv)
+        }
         artwork?.let { builder.setLargeIcon(it) }
         return builder.build()
     }
@@ -3348,7 +3406,14 @@ class AuraPlaybackService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
-            buildNotification(title, artist, isCurrentlyPlaying(), artwork),
+            buildNotification(
+                title,
+                artist,
+                isCurrentlyPlaying(),
+                artwork,
+                (nativePositionSeconds() * 1000).toLong(),
+                (nativeDurationSeconds() * 1000).toLong()
+            ),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
     }
