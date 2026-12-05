@@ -139,7 +139,7 @@ import kotlin.math.sin
 private val BgDark = Color(0xFF0A0B0E)
 private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
 private val CardGlassEnd = Color(0xFF12151E).copy(alpha = 0.88f)
-private val PillSolidDark = Color(0xFF0A0B0E).copy(alpha = 0.86f)
+private val PillSolidDark = Color(0xFF171B24).copy(alpha = 0.72f)
 private val DrawerGlassBg = Color(0xFF131620).copy(alpha = 0.88f)
 private val SubtleBorder = Color.White.copy(alpha = 0.11f)
 private val TextPrimary = Color(0xFFF3F5F8)
@@ -2409,7 +2409,7 @@ private fun SwayFloatingPillMiniPlayer(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp)
+            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp)
             .shadow(
                 elevation = 12.dp,
                 shape = RoundedCornerShape(20.dp),
