@@ -3560,6 +3560,7 @@ class AuraPlaybackService : Service() {
             )
         } catch (_: Exception) {
         }
+        } catch (_: Exception) {
         }
     }
 
