@@ -725,7 +725,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     val currentSubtitle = remember(
-        currentTrack, currentIndex, queue.size, coreReady, precisionBits, trackFormat, sampleRateKhzText
+        currentTrack, currentIndex, queue.size, coreReady, precisionBits
     ) {
         val track = currentTrack
         if (track == null) {
@@ -735,9 +735,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 .filter { it.isNotBlank() }
                 .joinToString(" — ")
             if (info.isNotBlank()) {
-                "$info • $trackFormat • $sampleRateKhzText"
+                info
             } else {
-                "Pista ${currentIndex + 1} de ${queue.size} • $trackFormat • $sampleRateKhzText"
+                "Pista ${currentIndex + 1} de ${queue.size}"
             }
         }
     }
@@ -1255,7 +1255,7 @@ private fun ShimmeringGoldFormatBadge(badge: String) {
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
+            repeatMode = RepeatMode.Reverse
         ),
         label = "goldShimmerProgress"
     ).value
