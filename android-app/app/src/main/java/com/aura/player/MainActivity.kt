@@ -3046,6 +3046,8 @@ class AuraPlaybackService : Service() {
     private var mediaSession: MediaSession? = null
     private var lastStateSaveMs = 0L
     private var lastAdvanceMs = 0L
+    private var lastKnownUri: String? = null
+    private var lastNotifKey: String? = null
     private val handler = Handler(Looper.getMainLooper())
     private val notificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -3086,7 +3088,7 @@ class AuraPlaybackService : Service() {
             ACTION_PREVIOUS -> handlePreviousCommand()
         }
         startForegroundCompat()
-        updateSessionAndNotification()
+        refreshNotification()
         return START_STICKY
     }
 
@@ -3130,7 +3132,7 @@ class AuraPlaybackService : Service() {
             }
             savePlaybackState(applicationContext)
         }
-        handler.postDelayed({ updateSessionAndNotification() }, 120L)
+        refreshNotification()
     }
 
     private fun handlePauseCommand() {
@@ -3145,13 +3147,13 @@ class AuraPlaybackService : Service() {
             }
             savePlaybackState(applicationContext)
         }
-        handler.postDelayed({ updateSessionAndNotification() }, 120L)
+        refreshNotification()
     }
 
     private fun handleNextCommand() {
         val next = PlaybackCommandBus.onNext
         if (next != null) next() else advanceTrack(1)
-        handler.postDelayed({ updateSessionAndNotification() }, 250L)
+        refreshNotification()
     }
 
     private fun handlePreviousCommand() {
@@ -3167,7 +3169,7 @@ class AuraPlaybackService : Service() {
         } else {
             advanceTrack(-1)
         }
-        handler.postDelayed({ updateSessionAndNotification() }, 250L)
+        refreshNotification()
     }
 
     private fun advanceTrack(delta: Int) {
@@ -3201,7 +3203,7 @@ class AuraPlaybackService : Service() {
                 }
             }
             savePlaybackState(appContext)
-            handler.post { updateSessionAndNotification() }
+            handler.post { refreshNotification() }
         }.start()
     }
 
@@ -3217,6 +3219,11 @@ class AuraPlaybackService : Service() {
             PlaybackCommandBus.onNext == null && PlaybackStateHolder.queueUris.isNotEmpty()
         ) {
             advanceTrack(1)
+        }
+        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
+        if (uri != lastKnownUri) {
+            lastKnownUri = uri
+            refreshNotification()
         }
         val now = System.currentTimeMillis()
         if (playing && now - lastStateSaveMs >= 5000L) {
@@ -3251,30 +3258,37 @@ class AuraPlaybackService : Service() {
         return BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }[uri]
     }
 
-    private fun updateSessionAndNotification() {
+    private fun currentNotificationInfo(): Triple<String, String, Bitmap?> {
+        val track = currentTrack()
+        val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
+        val title = busMeta?.title?.takeIf { it.isNotBlank() } ?: track?.title ?: "Aura Ultra Player"
+        val artist = busMeta?.artist ?: track?.artist ?: ""
+        val artwork = track?.let { loadArtworkFromDisk(applicationContext, it.uri, 512)?.asAndroidBitmap() }
+        return Triple(title, artist, artwork)
+    }
+
+    private fun refreshNotification() {
         val session = mediaSession ?: return
         val playing = isCurrentlyPlaying()
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
         updateSessionState(playing, pos, dur)
-        val appContext = applicationContext
-        Thread {
-            val track = currentTrack()
-            val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
-            val title = busMeta?.title?.takeIf { it.isNotBlank() } ?: track?.title ?: "Aura Ultra Player"
-            val artist = busMeta?.artist ?: track?.artist ?: ""
-            val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
-            val artwork = track?.let { loadArtworkFromDisk(appContext, it.uri, 512)?.asAndroidBitmap() }
-            session.setMetadata(
-                MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-                    .apply { artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
-                    .build()
-            )
-            notificationManager.notify(NOTIF_ID, buildNotification(title, artist, playing, artwork))
-        }.start()
+        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
+        val key = "${uri ?: "-"}|$playing"
+        if (key == lastNotifKey) return
+        lastNotifKey = key
+        val (title, artist, artwork) = currentNotificationInfo()
+        val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
+        val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
+        session.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+                .apply { artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+                .build()
+        )
+        notificationManager.notify(NOTIF_ID, buildNotification(title, artist, playing, artwork))
     }
 
     private fun buildNotification(title: String, artist: String, playing: Boolean, artwork: Bitmap?): Notification {
@@ -3330,10 +3344,11 @@ class AuraPlaybackService : Service() {
     }
 
     private fun startForegroundCompat() {
+        val (title, artist, artwork) = currentNotificationInfo()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
-            buildNotification("Aura Ultra Player", "", isCurrentlyPlaying(), null),
+            buildNotification(title, artist, isCurrentlyPlaying(), artwork),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
     }
