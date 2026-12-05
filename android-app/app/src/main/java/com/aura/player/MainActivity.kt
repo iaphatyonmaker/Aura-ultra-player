@@ -1038,6 +1038,37 @@ private fun BlurLibraryDrawer(
 }
 
 @Composable
+private fun MiniNowPlayingWave(isPlaying: Boolean) {
+    val phase = rememberInfiniteTransition(label = "miniWave").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "miniWavePhase"
+    ).value
+    val heights = if (isPlaying) {
+        List(4) { i -> 0.4f + 0.45f * abs(sin(2.0 * PI * (phase + i * 0.23)).toFloat()) }
+    } else {
+        listOf(0.5f, 0.78f, 0.55f, 0.82f)
+    }
+    Canvas(modifier = Modifier.size(18.dp, 14.dp)) {
+        val slot = size.width / 4f
+        val barWidth = slot * 0.5f
+        for (i in 0..3) {
+            val h = size.height * heights[i]
+            drawRoundRect(
+                brush = GoldStaticBrush,
+                topLeft = Offset(x = slot * i + (slot - barWidth) / 2f, y = (size.height - h) / 2f),
+                size = Size(barWidth, h),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun LivingWaveformMenuButton(isPlaying: Boolean, onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val phase = rememberInfiniteTransition(label = "livingWave").animateFloat(
@@ -1382,27 +1413,19 @@ private fun ShimmeringGoldFormatBadge(badge: String) {
     val formatName = badge.substringBefore(" • ")
     val rest = if (badge.contains(" • ")) " • " + badge.substringAfter(" • ") else ""
     val goldBrush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF8A6A1F),
-            Color(0xFFFFD54A),
-            Color(0xFFFFF6C8),
-            Color(0xFFFFD54A),
-            Color(0xFF8A6A1F)
+        colorStops = arrayOf(
+            0.00f to Color(0xFF8A6A1F),
+            0.40f to Color(0xFF8A6A1F),
+            0.45f to Color(0xFFFFD54A),
+            0.50f to Color(0xFFFFF6C8),
+            0.55f to Color(0xFFFFD54A),
+            0.60f to Color(0xFF8A6A1F),
+            1.00f to Color(0xFF8A6A1F)
         ),
-        start = Offset(x = -140f + 340f * shimmer, y = 10f),
-        end = Offset(x = 20f + 340f * shimmer, y = 54f)
+        start = Offset(x = -300f + 370f * shimmer, y = 0f),
+        end = Offset(x = 100f + 370f * shimmer, y = 40f)
     )
-    val frameBrush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF8A6A1F),
-            Color(0xFFFFD54A),
-            Color(0xFFFFF6C8),
-            Color(0xFFFFD54A),
-            Color(0xFF8A6A1F)
-        ),
-        start = Offset(x = -120f + 280f * shimmer, y = 0f),
-        end = Offset(x = 60f + 280f * shimmer, y = 40f)
-    )
+    val frameBrush = goldBrush
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
@@ -2137,11 +2160,12 @@ private fun CollapsedHomeWithPillPlayer(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.title,
-                                        color = if (isCurrent) SoftAccent else TextPrimary,
+                                        color = TextPrimary,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = if (isCurrent) TextStyle(brush = GoldStaticBrush) else TextStyle.Default
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
@@ -2160,12 +2184,16 @@ private fun CollapsedHomeWithPillPlayer(
                                         style = TextStyle(brush = GoldStaticBrush)
                                     )
                                 }
-                                Icon(
-                                    imageVector = Icons.Outlined.MoreVert,
-                                    contentDescription = "Opciones de pista",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                if (isCurrent) {
+                                    MiniNowPlayingWave(isPlaying = isPlaying)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = "Opciones de pista",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
