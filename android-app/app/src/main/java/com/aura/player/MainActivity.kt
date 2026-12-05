@@ -139,7 +139,7 @@ import kotlin.math.sin
 private val BgDark = Color(0xFF0A0B0E)
 private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
 private val CardGlassEnd = Color(0xFF12151E).copy(alpha = 0.88f)
-private val PillSolidDark = Color(0xFF171B24).copy(alpha = 0.72f)
+private val PillGlassLight = Color.White.copy(alpha = 0.09f)
 private val DrawerGlassBg = Color(0xFF131620).copy(alpha = 0.88f)
 private val SubtleBorder = Color.White.copy(alpha = 0.11f)
 private val TextPrimary = Color(0xFFF3F5F8)
@@ -2412,13 +2412,13 @@ private fun SwayFloatingPillMiniPlayer(
             .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp)
             .shadow(
                 elevation = 12.dp,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(12.dp),
                 ambientColor = Color.Black,
                 spotColor = Color.Black
             )
-            .clip(RoundedCornerShape(20.dp))
-            .background(PillSolidDark)
-            .border(1.dp, SubtleBorder, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(PillGlassLight)
+            .border(1.dp, SubtleBorder, RoundedCornerShape(12.dp))
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { dragUp = 0f },
