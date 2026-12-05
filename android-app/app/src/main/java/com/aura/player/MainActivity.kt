@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.media.MediaMetadataRetriever
+import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -3027,6 +3028,13 @@ private data class PlaybackMetadata(
     val durationMs: Long
 )
 
+private data class NotifAssets(
+    val title: String,
+    val artist: String,
+    val artwork: Bitmap?,
+    val blurred: Bitmap?
+)
+
 private object PlaybackCommandBus {
     @Volatile
     var onPlay: (() -> Unit)? = null
@@ -3059,6 +3067,8 @@ class AuraPlaybackService : Service() {
     private var cachedArtwork: Bitmap? = null
     private var cachedRoundedUri: String? = null
     private var cachedRounded: Bitmap? = null
+    private var cachedBlurUri: String? = null
+    private var cachedBlur: Bitmap? = null
     private val handler = Handler(Looper.getMainLooper())
     private val notificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -3097,6 +3107,7 @@ class AuraPlaybackService : Service() {
             ACTION_TOGGLE -> handleToggleCommand()
             ACTION_NEXT -> handleNextCommand()
             ACTION_PREVIOUS -> handlePreviousCommand()
+            ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
         }
         startForegroundCompat()
         refreshNotification()
@@ -3129,6 +3140,35 @@ class AuraPlaybackService : Service() {
 
     private fun handleToggleCommand() {
         if (isCurrentlyPlaying()) handlePauseCommand() else handlePlayCommand()
+    }
+
+    private fun handleSeekCommand(fraction: Float) {
+        if (fraction < 0f) return
+        val dur = nativeDurationSeconds()
+        if (dur <= 0.0) return
+        val target = (fraction.toDouble() * dur).coerceIn(0.0, dur - 0.05)
+        try {
+            AudioBridge.nativeSeekToSeconds(target)
+        } catch (_: Throwable) {
+        }
+        PlaybackStateHolder.elapsed = target
+        postProgressNotification()
+    }
+
+    private fun postProgressNotification() {
+        val assets = currentNotificationInfo()
+        notificationManager.notify(
+            NOTIF_ID,
+            buildNotification(
+                assets.title,
+                assets.artist,
+                isCurrentlyPlaying(),
+                assets.artwork,
+                assets.blurred,
+                (nativePositionSeconds() * 1000).toLong(),
+                (nativeDurationSeconds() * 1000).toLong()
+            )
+        )
     }
 
     private fun handlePlayCommand() {
@@ -3243,11 +3283,7 @@ class AuraPlaybackService : Service() {
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && playing && now - lastProgressPostMs >= 1000L) {
             lastProgressPostMs = now
-            val (title, artist, artwork) = currentNotificationInfo()
-            notificationManager.notify(
-                NOTIF_ID,
-                buildNotification(title, artist, playing, artwork, (pos * 1000).toLong(), (dur * 1000).toLong())
-            )
+            postProgressNotification()
         }
         updateSessionState(playing, pos, dur)
     }
@@ -3277,7 +3313,7 @@ class AuraPlaybackService : Service() {
         return BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }[uri]
     }
 
-    private fun currentNotificationInfo(): Triple<String, String, Bitmap?> {
+    private fun currentNotificationInfo(): NotifAssets {
         val track = currentTrack()
         val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
         val title = busMeta?.title?.takeIf { it.isNotBlank() } ?: track?.title ?: "Aura Ultra Player"
@@ -3303,7 +3339,27 @@ class AuraPlaybackService : Service() {
             cachedRounded = bmp
             bmp
         }
-        return Triple(title, artist, rounded)
+        val blurred = if (uri != null && uri == cachedBlurUri) {
+            cachedBlur
+        } else {
+            val bmp = artwork?.let { src -> blurredDarkBitmap(src) }
+            cachedBlurUri = uri
+            cachedBlur = bmp
+            bmp
+        }
+        return NotifAssets(title, artist, rounded, blurred)
+    }
+
+    private fun blurredDarkBitmap(src: Bitmap): Bitmap = try {
+        val tiny = Bitmap.createScaledBitmap(src, 16, 16, true)
+        val up = Bitmap.createScaledBitmap(tiny, 512, 512, true)
+        val out = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawBitmap(up, 0f, 0f, null)
+        canvas.drawColor(0xD90A0B0E.toInt())
+        roundedBitmap(out, 60f)
+    } catch (_: Exception) {
+        src
     }
 
     private fun roundedBitmap(src: Bitmap, radiusPx: Float): Bitmap = try {
@@ -3374,20 +3430,28 @@ class AuraPlaybackService : Service() {
         val key = "${uri ?: "-"}|$playing"
         if (key == lastNotifKey) return
         lastNotifKey = key
-        val (title, artist, artwork) = currentNotificationInfo()
+        val assets = currentNotificationInfo()
         val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
         val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
         session.setMetadata(
             MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, assets.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, assets.artist)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-                .apply { artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+                .apply { assets.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
                 .build()
         )
         notificationManager.notify(
             NOTIF_ID,
-            buildNotification(title, artist, playing, artwork, (pos * 1000).toLong(), durationMs)
+            buildNotification(
+                assets.title,
+                assets.artist,
+                playing,
+                assets.artwork,
+                assets.blurred,
+                (pos * 1000).toLong(),
+                durationMs
+            )
         )
     }
 
@@ -3396,6 +3460,7 @@ class AuraPlaybackService : Service() {
         artist: String,
         playing: Boolean,
         artwork: Bitmap?,
+        blurred: Bitmap?,
         positionMs: Long = 0L,
         durationMs: Long = 0L
     ): Notification {
@@ -3455,6 +3520,12 @@ class AuraPlaybackService : Service() {
             rv.setTextColor(R.id.notif_artist, artwork?.let { lighten(dominantColor(it) ?: 0xFF98A0B0.toInt()) } ?: 0xFF98A0B0.toInt())
             rv.setTextColor(R.id.notif_time_elapsed, 0xFF98A0B0.toInt())
             rv.setTextColor(R.id.notif_time_total, 0xFF98A0B0.toInt())
+            if (blurred != null) {
+                rv.setViewVisibility(R.id.notif_bg, View.VISIBLE)
+                rv.setImageViewBitmap(R.id.notif_bg, blurred)
+            } else {
+                rv.setViewVisibility(R.id.notif_bg, View.GONE)
+            }
             if (artwork != null) {
                 rv.setImageViewBitmap(R.id.notif_artwork, artwork)
             } else {
@@ -3462,11 +3533,9 @@ class AuraPlaybackService : Service() {
             }
             rv.setImageViewResource(
                 R.id.notif_toggle,
-                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                if (playing) R.drawable.notif_ic_pause else R.drawable.notif_ic_play
             )
-            rv.setInt(R.id.notif_prev, "setColorFilter", 0xFFE6E9F0.toInt())
             rv.setInt(R.id.notif_toggle, "setColorFilter", 0xFFFFD54A.toInt())
-            rv.setInt(R.id.notif_next, "setColorFilter", 0xFFE6E9F0.toInt())
             rv.setProgressBar(
                 R.id.notif_progress,
                 1000,
@@ -3480,6 +3549,9 @@ class AuraPlaybackService : Service() {
             rv.setOnClickPendingIntent(R.id.notif_prev, prevPi)
             rv.setOnClickPendingIntent(R.id.notif_toggle, togglePi)
             rv.setOnClickPendingIntent(R.id.notif_next, nextPi)
+            for (i in seekZoneIds.indices) {
+                rv.setOnClickPendingIntent(seekZoneIds[i], seekPendingIntents[i])
+            }
             builder.setCustomContentView(rv)
             builder.setCustomBigContentView(rv)
         }
@@ -3488,15 +3560,16 @@ class AuraPlaybackService : Service() {
     }
 
     private fun startForegroundCompat() {
-        val (title, artist, artwork) = currentNotificationInfo()
+        val assets = currentNotificationInfo()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
             buildNotification(
-                title,
-                artist,
+                assets.title,
+                assets.artist,
                 isCurrentlyPlaying(),
-                artwork,
+                assets.artwork,
+                assets.blurred,
                 (nativePositionSeconds() * 1000).toLong(),
                 (nativeDurationSeconds() * 1000).toLong()
             ),
@@ -3513,6 +3586,20 @@ class AuraPlaybackService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
+    private val seekPendingIntents: List<PendingIntent> by lazy {
+        (0 until 20).map { i ->
+            PendingIntent.getService(
+                this,
+                100 + i,
+                Intent(this, AuraPlaybackService::class.java).apply {
+                    action = ACTION_SEEK
+                    putExtra(EXTRA_SEEK_FRACTION, (i + 0.5f) / 20f)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+    }
+
     companion object {
         @Volatile
         var isRunning: Boolean = false
@@ -3523,6 +3610,31 @@ class AuraPlaybackService : Service() {
         private const val ACTION_TOGGLE = "com.aura.ultraplayer.action.TOGGLE"
         private const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
         private const val ACTION_PREVIOUS = "com.aura.ultraplayer.action.PREVIOUS"
+        private const val ACTION_SEEK = "com.aura.ultraplayer.action.SEEK"
+        private const val EXTRA_SEEK_FRACTION = "seek_fraction"
+
+        private val seekZoneIds = intArrayOf(
+            R.id.seek_zone_0,
+            R.id.seek_zone_1,
+            R.id.seek_zone_2,
+            R.id.seek_zone_3,
+            R.id.seek_zone_4,
+            R.id.seek_zone_5,
+            R.id.seek_zone_6,
+            R.id.seek_zone_7,
+            R.id.seek_zone_8,
+            R.id.seek_zone_9,
+            R.id.seek_zone_10,
+            R.id.seek_zone_11,
+            R.id.seek_zone_12,
+            R.id.seek_zone_13,
+            R.id.seek_zone_14,
+            R.id.seek_zone_15,
+            R.id.seek_zone_16,
+            R.id.seek_zone_17,
+            R.id.seek_zone_18,
+            R.id.seek_zone_19
+        )
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, AuraPlaybackService::class.java))
