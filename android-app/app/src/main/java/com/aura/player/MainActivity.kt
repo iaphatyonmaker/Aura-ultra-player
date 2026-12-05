@@ -786,7 +786,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 .background(BgDark)
                 .blur(contentBlurRadius)
         ) {
-            BlurredCoverBackdrop(artwork = currentArtwork)
+            BlurredCoverBackdrop(artwork = currentArtwork, darkAlpha = 0.88f)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -1263,7 +1263,7 @@ private fun ExpandedNowPlayingScreen(
 }
 
 @Composable
-private fun BlurredCoverBackdrop(artwork: ImageBitmap?) {
+private fun BlurredCoverBackdrop(artwork: ImageBitmap?, darkAlpha: Float = 0.85f) {
     val tinyBitmap = remember(artwork) {
         artwork?.let {
             try {
@@ -1295,7 +1295,7 @@ private fun BlurredCoverBackdrop(artwork: ImageBitmap?) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(BgDark.copy(alpha = 0.85f))
+                        .background(BgDark.copy(alpha = darkAlpha))
                 )
             }
         }
