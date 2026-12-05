@@ -337,6 +337,52 @@ private data class SavedPlayback(
     val wasPlaying: Boolean
 )
 
+private fun installCrashCapture(context: Context) {
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        try {
+            val text = buildString {
+                append(thread.name)
+                append(": ")
+                append(throwable.javaClass.name)
+                append(": ")
+                append(throwable.message ?: "(sin mensaje)")
+                append('\n')
+                throwable.stackTrace.take(8).forEach {
+                    append("  at ")
+                    append(it.toString())
+                    append('\n')
+                }
+                throwable.cause?.let {
+                    append("Caused by: ")
+                    append(it.javaClass.name)
+                    append(": ")
+                    append(it.message ?: "")
+                }
+            }
+            context.getFileStreamPath("aura_crash.txt").writeText(text)
+        } catch (_: Exception) {
+        }
+        previous?.uncaughtException(thread, throwable)
+    }
+}
+
+private fun showLastCrashIfAny(context: Context) {
+    try {
+        val file = context.getFileStreamPath("aura_crash.txt")
+        if (file.exists()) {
+            val text = file.readText().take(200)
+            file.delete()
+            android.widget.Toast.makeText(
+                context,
+                "Aura capturó un error: $text",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    } catch (_: Exception) {
+    }
+}
+
 private fun savePlaybackState(context: Context) {
     try {
         if (PlaybackStateHolder.queueUris.isEmpty() || PlaybackStateHolder.index !in PlaybackStateHolder.queueUris.indices) return
@@ -397,6 +443,8 @@ private object PlaybackStateHolder {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashCapture(applicationContext)
+        showLastCrashIfAny(applicationContext)
         BackgroundLibraryManager.loadCacheNow(applicationContext)
         var coreReady by mutableStateOf(false)
         var precisionBits by mutableIntStateOf(0)
@@ -3076,7 +3124,10 @@ class AuraPlaybackService : Service() {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            pollPlayback()
+            try {
+                pollPlayback()
+            } catch (_: Exception) {
+            }
             handler.postDelayed(this, 500L)
         }
     }
@@ -3089,13 +3140,33 @@ class AuraPlaybackService : Service() {
         createChannel()
         mediaSession = MediaSession(this, "AuraPlayback").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = handlePlayCommand()
+                override fun onPlay() {
+                    try {
+                        handlePlayCommand()
+                    } catch (_: Exception) {
+                    }
+                }
 
-                override fun onPause() = handlePauseCommand()
+                override fun onPause() {
+                    try {
+                        handlePauseCommand()
+                    } catch (_: Exception) {
+                    }
+                }
 
-                override fun onSkipToNext() = handleNextCommand()
+                override fun onSkipToNext() {
+                    try {
+                        handleNextCommand()
+                    } catch (_: Exception) {
+                    }
+                }
 
-                override fun onSkipToPrevious() = handlePreviousCommand()
+                override fun onSkipToPrevious() {
+                    try {
+                        handlePreviousCommand()
+                    } catch (_: Exception) {
+                    }
+                }
             })
             isActive = true
         }
@@ -3103,14 +3174,27 @@ class AuraPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_TOGGLE -> handleToggleCommand()
-            ACTION_NEXT -> handleNextCommand()
-            ACTION_PREVIOUS -> handlePreviousCommand()
-            ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
+        try {
+            when (intent?.action) {
+                ACTION_TOGGLE -> handleToggleCommand()
+                ACTION_NEXT -> handleNextCommand()
+                ACTION_PREVIOUS -> handlePreviousCommand()
+                ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
+            }
+            startForegroundCompat()
+            refreshNotification()
+        } catch (_: Exception) {
+            try {
+                createChannel()
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_ID,
+                    minimalNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } catch (_: Exception) {
+            }
         }
-        startForegroundCompat()
-        refreshNotification()
         return START_STICKY
     }
 
@@ -3235,6 +3319,7 @@ class AuraPlaybackService : Service() {
         if (idx !in uris.indices) idx = 0
         val appContext = applicationContext
         Thread {
+            try {
             val byUri = BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }
             val track = uris.getOrNull(idx)?.let { byUri[it] }
             var loaded = false
@@ -3258,6 +3343,8 @@ class AuraPlaybackService : Service() {
             }
             savePlaybackState(appContext)
             handler.post { refreshNotification() }
+        } catch (_: Exception) {
+        }
         }.start()
     }
 
@@ -3438,6 +3525,7 @@ class AuraPlaybackService : Service() {
 
     private fun refreshNotification() {
         val session = mediaSession ?: return
+        try {
         val playing = isCurrentlyPlaying()
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
@@ -3471,6 +3559,7 @@ class AuraPlaybackService : Service() {
                 )
             )
         } catch (_: Exception) {
+        }
         }
     }
 
@@ -3579,21 +3668,24 @@ class AuraPlaybackService : Service() {
     }
 
     private fun startForegroundCompat() {
-        val assets = currentNotificationInfo()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
-            buildNotification(
-                assets.title,
-                assets.artist,
-                isCurrentlyPlaying(),
-                assets.artwork,
-                assets.blurred,
-                (nativePositionSeconds() * 1000).toLong(),
-                (nativeDurationSeconds() * 1000).toLong()
-            ),
+            minimalNotification(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
+        lastNotifKey = null
+        handler.post { refreshNotification() }
+    }
+
+    private fun minimalNotification(): Notification {
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Aura Ultra Player")
+            .setOnlyAlertOnce(true)
+            .setOngoing(isCurrentlyPlaying())
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .build()
     }
 
     private fun createChannel() {
