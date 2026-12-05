@@ -66,6 +66,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -111,6 +112,8 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.PI
+import kotlin.math.sin
 
 private val BgDark = Color(0xFF0A0B0E)
 private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
@@ -1035,6 +1038,53 @@ private fun BlurLibraryDrawer(
 }
 
 @Composable
+private fun LivingWaveformMenuButton(isPlaying: Boolean, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val phase = rememberInfiniteTransition(label = "livingWave").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "livingWavePhase"
+    ).value
+    val barHeights = if (isPlaying) {
+        List(5) { i ->
+            0.38f + 0.42f * abs(sin(2.0 * PI * (phase + i * 0.19)).toFloat())
+        }
+    } else {
+        listOf(0.42f, 0.68f, 0.5f, 0.74f, 0.45f)
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(20.dp, 16.dp)) {
+            val slot = size.width / 5f
+            val barWidth = slot * 0.52f
+            for (i in 0..4) {
+                val h = size.height * barHeights[i]
+                drawRoundRect(
+                    brush = if (isPlaying) GoldStaticBrush else SolidColor(TextSecondary.copy(alpha = 0.75f)),
+                    topLeft = Offset(x = slot * i + (slot - barWidth) / 2f, y = (size.height - h) / 2f),
+                    size = Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ThreeDotsMenuButton(onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -1684,14 +1734,10 @@ private fun CollapsedHomeWithPillPlayer(
             }
 
             Box {
-                CleanTouchBox(size = 40.dp, onClick = { showTopMenu = true }) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = "Más opciones",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                LivingWaveformMenuButton(
+                    isPlaying = isPlaying,
+                    onClick = { showTopMenu = true }
+                )
 
                 DropdownMenu(
                     expanded = showTopMenu,
