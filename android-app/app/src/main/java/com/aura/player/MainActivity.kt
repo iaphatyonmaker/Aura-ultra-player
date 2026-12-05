@@ -885,10 +885,6 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onOpenDrawer = { isDrawerOpen = true },
                         onPlayTrackList = { list, idx -> playFromQueue(list, idx) },
                         onPickFolder = { folderPicker.launch(null) },
-                        onOpenEqSection = {
-                            selectedCategoryFilter = null
-                            activeSection = LibrarySection.AUDIO_STUDIO
-                        },
                         onTogglePlay = { setPlaybackPlaying(!isPlaying) },
                         onSkipNext = { skipNext() },
                         onExpand = { isNowPlayingExpanded = true }
@@ -1505,7 +1501,6 @@ private fun CollapsedHomeWithPillPlayer(
     onOpenDrawer: () -> Unit,
     onPlayTrackList: (List<LibraryTrack>, Int) -> Unit,
     onPickFolder: () -> Unit,
-    onOpenEqSection: () -> Unit,
     onTogglePlay: () -> Unit,
     onSkipNext: () -> Unit,
     onExpand: () -> Unit
@@ -1629,34 +1624,6 @@ private fun CollapsedHomeWithPillPlayer(
                     onDismissRequest = { showTopMenu = false },
                     modifier = Modifier.background(Color(0xFF1A1D26))
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Ecualizador", color = TextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.GraphicEq,
-                                contentDescription = null,
-                                tint = SoftAccent
-                            )
-                        },
-                        onClick = {
-                            showTopMenu = false
-                            onOpenEqSection()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Elegir carpetas", color = TextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = null,
-                                tint = TextSecondary
-                            )
-                        },
-                        onClick = {
-                            showTopMenu = false
-                            onPickFolder()
-                        }
-                    )
                     DropdownMenuItem(
                         text = { Text("Reescanear ahora", color = TextPrimary) },
                         leadingIcon = {
