@@ -23,12 +23,13 @@ use symphonia::default::{get_codecs, get_probe};
 
 const NO_SEEK_SENTINEL: u64 = u64::MAX;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TrackInfo {
     pub sample_rate: u32,
     pub channels: usize,
     pub duration_seconds: f64,
     pub bits_per_sample: u32,
+    pub codec_name: String,
 }
 
 pub struct SymphoniaRingPlayer {
@@ -89,6 +90,38 @@ impl SymphoniaRingPlayer {
         };
 
         let bits_per_sample = track.codec_params.bits_per_sample.unwrap_or(0) as u32;
+
+        let codec = track.codec_params.codec;
+        let pcm_types = [
+            symphonia::core::codecs::CODEC_TYPE_PCM_S8,
+            symphonia::core::codecs::CODEC_TYPE_PCM_U8,
+            symphonia::core::codecs::CODEC_TYPE_PCM_S16LE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_S16BE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_S24LE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_S24BE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_S32LE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_S32BE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_F32LE,
+            symphonia::core::codecs::CODEC_TYPE_PCM_F64LE,
+        ];
+        let codec_name = if codec == symphonia::core::codecs::CODEC_TYPE_FLAC {
+            "FLAC"
+        } else if codec == symphonia::core::codecs::CODEC_TYPE_ALAC {
+            "ALAC"
+        } else if codec == symphonia::core::codecs::CODEC_TYPE_MP3 {
+            "MP3"
+        } else if codec == symphonia::core::codecs::CODEC_TYPE_AAC {
+            "AAC"
+        } else if codec == symphonia::core::codecs::CODEC_TYPE_VORBIS {
+            "VORBIS"
+        } else if codec == symphonia::core::codecs::CODEC_TYPE_OPUS {
+            "OPUS"
+        } else if pcm_types.contains(&codec) {
+            "PCM"
+        } else {
+            "AUDIO"
+        }
+        .to_string();
 
         let mut decoder = get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
@@ -202,6 +235,7 @@ impl SymphoniaRingPlayer {
                 channels,
                 duration_seconds,
                 bits_per_sample,
+                codec_name,
             },
         })
     }

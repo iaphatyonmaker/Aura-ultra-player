@@ -46,6 +46,9 @@ object AudioBridge {
     external fun nativeGetBitDepth(): Int
 
     @JvmStatic
+    external fun nativeGetCodecName(): String
+
+    @JvmStatic
     external fun nativeSetGain(gain: Double)
 
     @JvmStatic

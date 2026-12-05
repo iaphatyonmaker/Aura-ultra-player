@@ -438,6 +438,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var durationSeconds by remember { mutableDoubleStateOf(0.0) }
     var sampleRateHz by remember { mutableIntStateOf(0) }
     var bitDepth by remember { mutableIntStateOf(0) }
+    var realFormat by remember { mutableStateOf("") }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
@@ -529,6 +530,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         if (engineLoaded) {
             sampleRateHz = AudioBridge.nativeGetSampleRate()
             bitDepth = AudioBridge.nativeGetBitDepth()
+            realFormat = AudioBridge.nativeGetCodecName()
             trackFormat = detectAudioFormat(context, track.uri, track.fileName)
         }
         if (engineLoaded && saved.wasPlaying) {
@@ -593,6 +595,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
             bitDepth = AudioBridge.nativeGetBitDepth()
+            realFormat = AudioBridge.nativeGetCodecName()
             trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
@@ -747,11 +750,23 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    val audioSpecBadge = remember(currentTrack, trackFormat, sampleRateKhzText, bitDepth) {
+    val audioSpecBadge = remember(currentTrack, trackFormat, realFormat, sampleRateKhzText, bitDepth) {
         when {
             currentTrack == null -> "LOSSLESS"
-            bitDepth > 0 -> "$trackFormat • $sampleRateKhzText • ${bitDepth}-BIT"
-            else -> "$trackFormat • $sampleRateKhzText"
+            else -> {
+                val compatible = when (trackFormat.uppercase()) {
+                    "WAV" -> realFormat == "PCM"
+                    "M4A" -> realFormat == "AAC" || realFormat == "ALAC"
+                    "FLAC" -> realFormat == "FLAC" || realFormat.isBlank()
+                    "MP3" -> realFormat == "MP3" || realFormat.isBlank()
+                    "OGG" -> realFormat == "VORBIS" || realFormat == "OPUS" || realFormat.isBlank()
+                    else -> true
+                }
+                val shown = if (compatible) trackFormat else realFormat
+                val base = if (bitDepth > 0) "$shown • $sampleRateKhzText • ${bitDepth}-BIT"
+                           else "$shown • $sampleRateKhzText"
+                if (compatible) base else "⚠ $base"
+            }
         }
     }
 
