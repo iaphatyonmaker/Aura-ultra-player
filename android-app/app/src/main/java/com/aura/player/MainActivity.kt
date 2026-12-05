@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -64,6 +65,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -1099,24 +1101,26 @@ private fun ExpandedNowPlayingScreen(
 ) {
     var dragY by remember { mutableFloatStateOf(0f) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragY = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        dragY += dragAmount
-                        if (dragY > 85f) onCollapse()
-                    }
-                )
-            }
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        BlurredCoverBackdrop(artwork = artwork)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragY = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            dragY += dragAmount
+                            if (dragY > 85f) onCollapse()
+                        }
+                    )
+                }
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1248,6 +1252,47 @@ private fun ExpandedNowPlayingScreen(
                     contentDescription = "Repetir",
                     tint = if (repeatMode > 0) TextPrimary else TextSecondary.copy(alpha = 0.65f),
                     modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun BlurredCoverBackdrop(artwork: ImageBitmap?) {
+    val tinyBitmap = remember(artwork) {
+        artwork?.let {
+            try {
+                val src = it.asAndroidBitmap()
+                val w = 16
+                val h = (src.height * (w.toFloat() / src.width)).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(src, w, h, true).asImageBitmap()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    Crossfade(targetState = tinyBitmap, label = "coverBackdropCrossfade") { bitmap ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (bitmap == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BgDark)
+                )
+            } else {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BgDark.copy(alpha = 0.62f))
                 )
             }
         }
