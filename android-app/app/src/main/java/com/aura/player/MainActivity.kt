@@ -3552,7 +3552,6 @@ class AuraPlaybackService : Service() {
     private fun refreshNotification() {
         val session = mediaSession ?: return
         try {
-        try {
         val playing = isCurrentlyPlaying()
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
