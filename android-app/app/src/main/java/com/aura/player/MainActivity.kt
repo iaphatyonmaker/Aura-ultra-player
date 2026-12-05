@@ -3157,18 +3157,21 @@ class AuraPlaybackService : Service() {
 
     private fun postProgressNotification() {
         val assets = currentNotificationInfo()
-        notificationManager.notify(
-            NOTIF_ID,
-            buildNotification(
-                assets.title,
-                assets.artist,
-                isCurrentlyPlaying(),
-                assets.artwork,
-                assets.blurred,
-                (nativePositionSeconds() * 1000).toLong(),
-                (nativeDurationSeconds() * 1000).toLong()
+        try {
+            notificationManager.notify(
+                NOTIF_ID,
+                buildNotification(
+                    assets.title,
+                    assets.artist,
+                    isCurrentlyPlaying(),
+                    assets.artwork,
+                    assets.blurred,
+                    (nativePositionSeconds() * 1000).toLong(),
+                    (nativeDurationSeconds() * 1000).toLong()
+                )
             )
-        )
+        } catch (_: Exception) {
+        }
     }
 
     private fun handlePlayCommand() {
@@ -3333,7 +3336,7 @@ class AuraPlaybackService : Service() {
             cachedRounded
         } else {
             val bmp = artwork?.let { src ->
-                roundedBitmap(src, 20f * resources.displayMetrics.density)
+                roundedBitmap(scaleForNotification(src, 256), 71f)
             }
             cachedRoundedUri = uri
             cachedRounded = bmp
@@ -3352,14 +3355,27 @@ class AuraPlaybackService : Service() {
 
     private fun blurredDarkBitmap(src: Bitmap): Bitmap = try {
         val tiny = Bitmap.createScaledBitmap(src, 16, 16, true)
-        val up = Bitmap.createScaledBitmap(tiny, 512, 512, true)
-        val out = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        val up = Bitmap.createScaledBitmap(tiny, 224, 224, true)
+        val out = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawBitmap(up, 0f, 0f, null)
         canvas.drawColor(0xD90A0B0E.toInt())
-        roundedBitmap(out, 60f)
+        roundedBitmap(out, 24f)
     } catch (_: Exception) {
         src
+    }
+
+    private fun scaleForNotification(src: Bitmap, maxDim: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= maxDim && h <= maxDim) return src
+        val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
+        return Bitmap.createScaledBitmap(
+            src,
+            (w * scale).toInt().coerceAtLeast(1),
+            (h * scale).toInt().coerceAtLeast(1),
+            true
+        )
     }
 
     private fun roundedBitmap(src: Bitmap, radiusPx: Float): Bitmap = try {
@@ -3441,18 +3457,21 @@ class AuraPlaybackService : Service() {
                 .apply { assets.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
                 .build()
         )
-        notificationManager.notify(
-            NOTIF_ID,
-            buildNotification(
-                assets.title,
-                assets.artist,
-                playing,
-                assets.artwork,
-                assets.blurred,
-                (pos * 1000).toLong(),
-                durationMs
+        try {
+            notificationManager.notify(
+                NOTIF_ID,
+                buildNotification(
+                    assets.title,
+                    assets.artist,
+                    playing,
+                    assets.artwork,
+                    assets.blurred,
+                    (pos * 1000).toLong(),
+                    durationMs
+                )
             )
-        )
+        } catch (_: Exception) {
+        }
     }
 
     private fun buildNotification(
