@@ -400,6 +400,16 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        if (PlaybackStateHolder.wasPlaying) {
+            try {
+                AudioBridge.nativePlay()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 }
 
 @Composable
