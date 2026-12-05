@@ -1255,33 +1255,39 @@ private fun ShimmeringGoldFormatBadge(badge: String) {
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
+            repeatMode = RepeatMode.Restart
         ),
         label = "goldShimmerProgress"
     ).value
     val formatName = badge.substringBefore(" • ")
     val rest = if (badge.contains(" • ")) " • " + badge.substringAfter(" • ") else ""
-    val deepGold = Color(0xFF8A6A1F)
-    val brightGold = Color(0xFFFFD54A)
-    val paleGold = Color(0xFFFFF6C8)
     val goldBrush = Brush.linearGradient(
-        colorStops = arrayOf(
-            0.00f to deepGold,
-            0.43f to deepGold,
-            0.47f to brightGold,
-            0.50f to paleGold,
-            0.53f to brightGold,
-            0.57f to deepGold,
-            1.00f to deepGold
+        colors = listOf(
+            Color(0xFF8A6A1F),
+            Color(0xFFFFD54A),
+            Color(0xFFFFF6C8),
+            Color(0xFFFFD54A),
+            Color(0xFF8A6A1F)
         ),
-        start = Offset(x = -340f + 340f * shimmer, y = 0f),
-        end = Offset(x = 140f + 340f * shimmer, y = 40f)
+        start = Offset(x = -140f + 340f * shimmer, y = 10f),
+        end = Offset(x = 20f + 340f * shimmer, y = 54f)
+    )
+    val frameBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF8A6A1F),
+            Color(0xFFFFD54A),
+            Color(0xFFFFF6C8),
+            Color(0xFFFFD54A),
+            Color(0xFF8A6A1F)
+        ),
+        start = Offset(x = -120f + 280f * shimmer, y = 0f),
+        end = Offset(x = 60f + 280f * shimmer, y = 40f)
     )
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(Color(0xFF16120A).copy(alpha = 0.55f))
-            .border(1.dp, goldBrush, RoundedCornerShape(50))
+            .border(1.dp, frameBrush, RoundedCornerShape(50))
             .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
