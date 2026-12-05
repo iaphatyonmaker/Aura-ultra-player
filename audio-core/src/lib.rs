@@ -123,7 +123,6 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
         return JNI_FALSE;
     }
 
-    ctrl.state.is_playing.store(true, Ordering::Relaxed);
     JNI_TRUE
 }
 
