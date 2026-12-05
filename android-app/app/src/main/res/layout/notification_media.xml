@@ -80,163 +80,183 @@
                 android:layout_height="24dp"
                 android:orientation="horizontal">
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_0"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_1"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_2"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_3"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_4"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_5"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_6"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_7"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_8"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_9"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_10"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_11"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_12"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_13"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_14"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_15"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_16"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_17"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_18"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
 
-                <View
+                <ImageView
                     android:id="@+id/seek_zone_19"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:src="@drawable/notif_transparent"
                     android:clickable="true"
                     android:focusable="true" />
             </LinearLayout>
@@ -275,7 +295,7 @@
                 android:id="@+id/notif_prev"
                 android:layout_width="52dp"
                 android:layout_height="52dp"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/notif_transparent"
                 android:src="@drawable/notif_ic_previous" />
 
             <ImageButton
@@ -284,14 +304,14 @@
                 android:layout_height="52dp"
                 android:layout_marginStart="28dp"
                 android:layout_marginEnd="28dp"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/notif_transparent"
                 android:src="@drawable/notif_ic_play" />
 
             <ImageButton
                 android:id="@+id/notif_next"
                 android:layout_width="52dp"
                 android:layout_height="52dp"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/notif_transparent"
                 android:src="@drawable/notif_ic_next" />
         </LinearLayout>
     </LinearLayout>
