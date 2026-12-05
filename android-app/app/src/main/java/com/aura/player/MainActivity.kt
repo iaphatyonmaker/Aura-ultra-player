@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -528,7 +530,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
         if (engineLoaded) {
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            bitDepth = AudioBridge.nativeGetBitDepth()
+            bitDepth = AudioBridge.nativeGetBitDepth().takeIf { it > 0 }
+                ?: detectBitDepthFallback(context, track.uri)
             trackFormat = detectAudioFormat(context, track.uri, track.fileName)
         }
         if (engineLoaded && saved.wasPlaying) {
@@ -592,7 +595,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
-            bitDepth = AudioBridge.nativeGetBitDepth()
+            bitDepth = AudioBridge.nativeGetBitDepth().takeIf { it > 0 }
+                ?: detectBitDepthFallback(context, trackWithArt.uri)
             trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
@@ -1075,21 +1079,31 @@ private fun LivingWaveformMenuButton(isPlaying: Boolean, onClick: () -> Unit) {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = LinearEasing),
+            animation = tween(1200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "livingWavePhase"
     ).value
     val barHeights = if (isPlaying) {
         List(5) { i ->
-            0.38f + 0.42f * abs(sin(2.0 * PI * (phase + i * 0.19)).toFloat())
+            0.35f + 0.45f * abs(sin(2.0 * PI * (phase + i * 0.17)).toFloat())
         }
     } else {
-        listOf(0.42f, 0.68f, 0.5f, 0.74f, 0.45f)
+        listOf(0.40f, 0.65f, 0.50f, 0.72f, 0.42f)
     }
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(width = 46.dp, height = 34.dp)
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (isPlaying) SoftAccent.copy(alpha = 0.10f)
+                else Color.White.copy(alpha = 0.08f)
+            )
+            .border(
+                1.dp,
+                if (isPlaying) SoftAccent.copy(alpha = 0.40f) else SubtleBorder,
+                RoundedCornerShape(50)
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -1099,13 +1113,13 @@ private fun LivingWaveformMenuButton(isPlaying: Boolean, onClick: () -> Unit) {
             },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(20.dp, 16.dp)) {
+        Canvas(modifier = Modifier.size(22.dp, 15.dp)) {
             val slot = size.width / 5f
-            val barWidth = slot * 0.52f
+            val barWidth = slot * 0.5f
             for (i in 0..4) {
                 val h = size.height * barHeights[i]
                 drawRoundRect(
-                    brush = if (isPlaying) GoldStaticBrush else SolidColor(TextSecondary.copy(alpha = 0.75f)),
+                    brush = if (isPlaying) GoldStaticBrush else SolidColor(TextSecondary.copy(alpha = 0.8f)),
                     topLeft = Offset(x = slot * i + (slot - barWidth) / 2f, y = (size.height - h) / 2f),
                     size = Size(barWidth, h),
                     cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
@@ -2907,6 +2921,28 @@ private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 512): ImageBitmap
     }
     val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}
+
+private fun detectBitDepthFallback(context: Context, uri: Uri): Int {
+    return try {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(context, uri, null)
+        var bits = 0
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) {
+                if (format.containsKey(MediaFormat.KEY_BITS_PER_SAMPLE)) {
+                    bits = format.getInteger(MediaFormat.KEY_BITS_PER_SAMPLE)
+                }
+                break
+            }
+        }
+        extractor.release()
+        bits
+    } catch (_: Exception) {
+        0
+    }
 }
 
 private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): String {
