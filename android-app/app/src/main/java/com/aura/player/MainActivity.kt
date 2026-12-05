@@ -1,13 +1,27 @@
 package com.aura.ultraplayer
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import android.media.MediaMetadataRetriever
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -409,10 +423,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         savePlaybackState(applicationContext)
-        try {
-            AudioBridge.nativePause()
-        } catch (_: Throwable) {
-        }
     }
 
     override fun onStart() {
@@ -537,6 +547,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             AudioBridge.nativePlay()
             isPlaying = true
             PlaybackStateHolder.wasPlaying = true
+            if (!AuraPlaybackService.isRunning) AuraPlaybackService.start(context)
         }
     }
 
@@ -565,6 +576,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         if (play) {
             AudioBridge.nativePlay()
             isPlaying = true
+            if (!AuraPlaybackService.isRunning) AuraPlaybackService.start(context)
         } else {
             AudioBridge.nativePause()
             isPlaying = false
@@ -662,6 +674,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                                 playFromQueue(queue, currentIndex + 1)
                             } else {
                                 setPlaybackPlaying(false)
+                                AuraPlaybackService.stop(context)
                             }
                         }
                     }
@@ -693,6 +706,25 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         } else {
             val prevIndex = if (currentIndex > 0) currentIndex - 1 else queue.lastIndex
             playFromQueue(queue, prevIndex)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        PlaybackCommandBus.onPlay = { setPlaybackPlaying(true) }
+        PlaybackCommandBus.onPause = { setPlaybackPlaying(false) }
+        PlaybackCommandBus.onNext = { skipNext() }
+        PlaybackCommandBus.onPrevious = { skipPrevious() }
+        PlaybackCommandBus.isPlayingProvider = { isPlaying }
+        PlaybackCommandBus.metadataProvider = {
+            currentTrack?.let { PlaybackMetadata(it.title, it.artist, (durationSeconds * 1000).toLong()) }
+        }
+        onDispose {
+            PlaybackCommandBus.onPlay = null
+            PlaybackCommandBus.onPause = null
+            PlaybackCommandBus.onNext = null
+            PlaybackCommandBus.onPrevious = null
+            PlaybackCommandBus.isPlayingProvider = null
+            PlaybackCommandBus.metadataProvider = null
         }
     }
 
@@ -2981,4 +3013,357 @@ private fun prepareAudioPathForRust(context: Context, uri: Uri): String? {
 private fun loadTrackInRust(context: Context, uri: Uri): Boolean {
     val path = prepareAudioPathForRust(context, uri) ?: return false
     return AudioBridge.nativeLoadFile(path)
+}
+
+private data class PlaybackMetadata(
+    val title: String,
+    val artist: String,
+    val durationMs: Long
+)
+
+private object PlaybackCommandBus {
+    @Volatile
+    var onPlay: (() -> Unit)? = null
+
+    @Volatile
+    var onPause: (() -> Unit)? = null
+
+    @Volatile
+    var onNext: (() -> Unit)? = null
+
+    @Volatile
+    var onPrevious: (() -> Unit)? = null
+
+    @Volatile
+    var isPlayingProvider: (() -> Boolean)? = null
+
+    @Volatile
+    var metadataProvider: (() -> PlaybackMetadata?)? = null
+}
+
+class AuraPlaybackService : Service() {
+
+    private var mediaSession: MediaSession? = null
+    private var lastStateSaveMs = 0L
+    private var lastAdvanceMs = 0L
+    private val handler = Handler(Looper.getMainLooper())
+    private val notificationManager by lazy {
+        getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            pollPlayback()
+            handler.postDelayed(this, 500L)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        AuraPlaybackService.isRunning = true
+        createChannel()
+        mediaSession = MediaSession(this, "AuraPlayback").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = handlePlayCommand()
+
+                override fun onPause() = handlePauseCommand()
+
+                override fun onSkipToNext() = handleNextCommand()
+
+                override fun onSkipToPrevious() = handlePreviousCommand()
+            })
+            isActive = true
+        }
+        handler.post(pollRunnable)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_TOGGLE -> handleToggleCommand()
+            ACTION_NEXT -> handleNextCommand()
+            ACTION_PREVIOUS -> handlePreviousCommand()
+        }
+        startForegroundCompat()
+        updateSessionAndNotification()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(pollRunnable)
+        mediaSession?.isActive = false
+        mediaSession?.release()
+        mediaSession = null
+        AuraPlaybackService.isRunning = false
+        super.onDestroy()
+    }
+
+    private fun isCurrentlyPlaying(): Boolean =
+        PlaybackCommandBus.isPlayingProvider?.invoke() ?: PlaybackStateHolder.wasPlaying
+
+    private fun nativePositionSeconds(): Double = try {
+        AudioBridge.nativeGetPositionSeconds()
+    } catch (_: Throwable) {
+        0.0
+    }
+
+    private fun nativeDurationSeconds(): Double = try {
+        AudioBridge.nativeGetDurationSeconds()
+    } catch (_: Throwable) {
+        0.0
+    }
+
+    private fun handleToggleCommand() {
+        if (isCurrentlyPlaying()) handlePauseCommand() else handlePlayCommand()
+    }
+
+    private fun handlePlayCommand() {
+        val bus = PlaybackCommandBus
+        if (bus.onPlay != null) {
+            bus.onPlay?.invoke()
+        } else {
+            PlaybackStateHolder.wasPlaying = true
+            try {
+                AudioBridge.nativePlay()
+            } catch (_: Throwable) {
+            }
+            savePlaybackState(applicationContext)
+        }
+        handler.postDelayed({ updateSessionAndNotification() }, 120L)
+    }
+
+    private fun handlePauseCommand() {
+        val bus = PlaybackCommandBus
+        if (bus.onPause != null) {
+            bus.onPause?.invoke()
+        } else {
+            PlaybackStateHolder.wasPlaying = false
+            try {
+                AudioBridge.nativePause()
+            } catch (_: Throwable) {
+            }
+            savePlaybackState(applicationContext)
+        }
+        handler.postDelayed({ updateSessionAndNotification() }, 120L)
+    }
+
+    private fun handleNextCommand() {
+        val next = PlaybackCommandBus.onNext
+        if (next != null) next() else advanceTrack(1)
+        handler.postDelayed({ updateSessionAndNotification() }, 250L)
+    }
+
+    private fun handlePreviousCommand() {
+        val previous = PlaybackCommandBus.onPrevious
+        if (previous != null) {
+            previous()
+        } else if (PlaybackStateHolder.elapsed > 3.0) {
+            try {
+                AudioBridge.nativeSeekToSeconds(0.0)
+            } catch (_: Throwable) {
+            }
+            PlaybackStateHolder.elapsed = 0.0
+        } else {
+            advanceTrack(-1)
+        }
+        handler.postDelayed({ updateSessionAndNotification() }, 250L)
+    }
+
+    private fun advanceTrack(delta: Int) {
+        if (System.currentTimeMillis() - lastAdvanceMs < 1500L) return
+        lastAdvanceMs = System.currentTimeMillis()
+        val uris = PlaybackStateHolder.queueUris
+        if (uris.isEmpty()) return
+        var idx = PlaybackStateHolder.index + delta
+        if (idx !in uris.indices) idx = 0
+        val appContext = applicationContext
+        Thread {
+            val byUri = BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }
+            val track = uris.getOrNull(idx)?.let { byUri[it] }
+            var loaded = false
+            if (track != null) {
+                loaded = loadTrackInRust(appContext, track.uri)
+            }
+            if (loaded) {
+                PlaybackStateHolder.index = idx
+                PlaybackStateHolder.elapsed = 0.0
+                PlaybackStateHolder.wasPlaying = true
+                try {
+                    AudioBridge.nativePlay()
+                } catch (_: Throwable) {
+                }
+            } else {
+                PlaybackStateHolder.wasPlaying = false
+                try {
+                    AudioBridge.nativePause()
+                } catch (_: Throwable) {
+                }
+            }
+            savePlaybackState(appContext)
+            handler.post { updateSessionAndNotification() }
+        }.start()
+    }
+
+    private fun pollPlayback() {
+        val playing = isCurrentlyPlaying()
+        val pos = nativePositionSeconds()
+        val dur = nativeDurationSeconds()
+        if (dur > 0.0) {
+            PlaybackStateHolder.elapsed = pos
+            PlaybackStateHolder.duration = dur
+        }
+        if (playing && dur > 0.0 && pos >= dur - 0.05 &&
+            PlaybackCommandBus.onNext == null && PlaybackStateHolder.queueUris.isNotEmpty()
+        ) {
+            advanceTrack(1)
+        }
+        val now = System.currentTimeMillis()
+        if (playing && now - lastStateSaveMs >= 5000L) {
+            lastStateSaveMs = now
+            savePlaybackState(applicationContext)
+        }
+        updateSessionState(playing, pos, dur)
+    }
+
+    private fun updateSessionState(playing: Boolean, positionSeconds: Double, durationSeconds: Double) {
+        val session = mediaSession ?: return
+        val state = PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_SEEK_TO
+            )
+            .setState(
+                if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                (positionSeconds * 1000).toLong(),
+                if (playing) 1f else 0f
+            )
+            .build()
+        session.setPlaybackState(state)
+    }
+
+    private fun currentTrack(): LibraryTrack? {
+        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index) ?: return null
+        return BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }[uri]
+    }
+
+    private fun updateSessionAndNotification() {
+        val session = mediaSession ?: return
+        val playing = isCurrentlyPlaying()
+        val pos = nativePositionSeconds()
+        val dur = nativeDurationSeconds()
+        updateSessionState(playing, pos, dur)
+        val appContext = applicationContext
+        Thread {
+            val track = currentTrack()
+            val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
+            val title = busMeta?.title?.takeIf { it.isNotBlank() } ?: track?.title ?: "Aura Ultra Player"
+            val artist = busMeta?.artist ?: track?.artist ?: ""
+            val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
+            val artwork = track?.let { loadArtworkFromDisk(appContext, it.uri, 512)?.asAndroidBitmap() }
+            session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+                    .apply { artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+                    .build()
+            )
+            notificationManager.notify(NOTIF_ID, buildNotification(title, artist, playing, artwork))
+        }.start()
+    }
+
+    private fun buildNotification(title: String, artist: String, playing: Boolean, artwork: Bitmap?): Notification {
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val contentPi = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            pendingFlags
+        )
+        val prevPi = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, AuraPlaybackService::class.java).apply { action = ACTION_PREVIOUS },
+            pendingFlags
+        )
+        val togglePi = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, AuraPlaybackService::class.java).apply { action = ACTION_TOGGLE },
+            pendingFlags
+        )
+        val nextPi = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, AuraPlaybackService::class.java).apply { action = ACTION_NEXT },
+            pendingFlags
+        )
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setContentIntent(contentPi)
+            .setOnlyAlertOnce(true)
+            .setOngoing(playing)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", prevPi)
+            .addAction(
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) "Pause" else "Play",
+                togglePi
+            )
+            .addAction(android.R.drawable.ic_media_next, "Next", nextPi)
+            .setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(mediaSession?.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+        artwork?.let { builder.setLargeIcon(it) }
+        return builder.build()
+    }
+
+    private fun startForegroundCompat() {
+        ServiceCompat.startForeground(
+            this,
+            NOTIF_ID,
+            buildNotification("Aura Ultra Player", "", isCurrentlyPlaying(), null),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        )
+    }
+
+    private fun createChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Reproducción",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply { setShowBadge(false) }
+        notificationManager.createNotificationChannel(channel)
+    }
+
+    companion object {
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        private const val CHANNEL_ID = "aura_playback"
+        private const val NOTIF_ID = 1001
+        private const val ACTION_TOGGLE = "com.aura.ultraplayer.action.TOGGLE"
+        private const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
+        private const val ACTION_PREVIOUS = "com.aura.ultraplayer.action.PREVIOUS"
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(context, Intent(context, AuraPlaybackService::class.java))
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, AuraPlaybackService::class.java))
+        }
+    }
 }
