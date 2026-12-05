@@ -28,6 +28,7 @@ pub struct TrackInfo {
     pub sample_rate: u32,
     pub channels: usize,
     pub duration_seconds: f64,
+    pub bits_per_sample: u32,
 }
 
 pub struct SymphoniaRingPlayer {
@@ -86,6 +87,8 @@ impl SymphoniaRingPlayer {
             (Some(frames), None) if sample_rate > 0 => frames as f64 / sample_rate as f64,
             _ => 0.0,
         };
+
+        let bits_per_sample = track.codec_params.bits_per_sample.unwrap_or(0) as u32;
 
         let mut decoder = get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
@@ -198,6 +201,7 @@ impl SymphoniaRingPlayer {
                 sample_rate,
                 channels,
                 duration_seconds,
+                bits_per_sample,
             },
         })
     }

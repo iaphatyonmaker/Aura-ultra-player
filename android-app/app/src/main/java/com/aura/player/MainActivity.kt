@@ -122,6 +122,15 @@ private val SubtleBorder = Color.White.copy(alpha = 0.11f)
 private val TextPrimary = Color(0xFFF3F5F8)
 private val TextSecondary = Color(0xFF98A0B0)
 private val SoftAccent = Color(0xFFA7B8D9)
+private val GoldStaticBrush = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFFB8860B),
+        Color(0xFFFFD54A),
+        Color(0xFFFFF6C8),
+        Color(0xFFFFD54A),
+        Color(0xFFB8860B)
+    )
+)
 private val EqBandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
 
 private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma")
@@ -425,6 +434,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var elapsedSeconds by remember { mutableDoubleStateOf(0.0) }
     var durationSeconds by remember { mutableDoubleStateOf(0.0) }
     var sampleRateHz by remember { mutableIntStateOf(0) }
+    var bitDepth by remember { mutableIntStateOf(0) }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
@@ -515,6 +525,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
         if (engineLoaded) {
             sampleRateHz = AudioBridge.nativeGetSampleRate()
+            bitDepth = AudioBridge.nativeGetBitDepth()
             trackFormat = detectAudioFormat(context, track.uri, track.fileName)
         }
         if (engineLoaded && saved.wasPlaying) {
@@ -578,6 +589,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             }
             durationSeconds = AudioBridge.nativeGetDurationSeconds()
             sampleRateHz = AudioBridge.nativeGetSampleRate()
+            bitDepth = AudioBridge.nativeGetBitDepth()
             trackFormat = detectAudioFormat(context, trackWithArt.uri, trackWithArt.fileName)
             setPlaybackPlaying(true)
         } else {
@@ -732,8 +744,12 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
-    val audioSpecBadge = remember(currentTrack, trackFormat, sampleRateKhzText) {
-        if (currentTrack == null) "LOSSLESS" else "$trackFormat • $sampleRateKhzText"
+    val audioSpecBadge = remember(currentTrack, trackFormat, sampleRateKhzText, bitDepth) {
+        when {
+            currentTrack == null -> "LOSSLESS"
+            bitDepth > 0 -> "$trackFormat • $sampleRateKhzText • ${bitDepth}-BIT"
+            else -> "$trackFormat • $sampleRateKhzText"
+        }
     }
 
     val currentSubtitle = remember(
@@ -2030,15 +2046,11 @@ private fun CollapsedHomeWithPillPlayer(
                             val itemFormat = remember(item.uri, item.fileName) {
                                 detectAudioFormat(context, item.uri, item.fileName)
                             }
-                            val detailText = remember(item, itemFormat) {
+                            val detailText = remember(item) {
                                 val metaLine = listOf(item.artist, item.album)
                                     .filter { it.isNotBlank() }
                                     .joinToString(" • ")
-                                if (metaLine.isNotBlank()) {
-                                    "$metaLine • $itemFormat"
-                                } else {
-                                    "$itemFormat • 64-Bit Float"
-                                }
+                                if (metaLine.isNotBlank()) metaLine else "64-Bit Float"
                             }
                             Row(
                                 modifier = Modifier
@@ -2092,6 +2104,14 @@ private fun CollapsedHomeWithPillPlayer(
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = itemFormat,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 1.0.sp,
+                                        style = TextStyle(brush = GoldStaticBrush)
                                     )
                                 }
                                 Icon(

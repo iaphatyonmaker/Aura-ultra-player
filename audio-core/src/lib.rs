@@ -19,6 +19,7 @@ struct AudioEngineController {
     engine: Option<OboeEngine>,
     active_sample_rate: u32,
     track_duration_seconds: f64,
+    track_bit_depth: u32,
 }
 
 static CONTROLLER: OnceLock<Mutex<AudioEngineController>> = OnceLock::new();
@@ -30,6 +31,7 @@ fn get_controller() -> &'static Mutex<AudioEngineController> {
             engine: None,
             active_sample_rate: 48_000,
             track_duration_seconds: 0.0,
+            track_bit_depth: 0,
         })
     })
 }
@@ -116,6 +118,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     }
 
     ctrl.track_duration_seconds = duration_secs;
+    ctrl.track_bit_depth = new_player.track_info.bits_per_sample;
     ctrl.state.reset_position();
     if let Ok(mut player_guard) = ctrl.state.player.lock() {
         *player_guard = Some(new_player);
@@ -179,6 +182,18 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeResetEq(
 ) {
     if let Ok(ctrl) = get_controller().lock() {
         ctrl.state.eq_params.reset_all();
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetBitDepth(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.track_bit_depth as jint
+    } else {
+        0
     }
 }
 
