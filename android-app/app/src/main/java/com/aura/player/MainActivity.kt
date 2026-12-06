@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Picture
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -101,9 +102,7 @@ import androidx.collection.LruCache
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.drawscope.draw
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -1836,19 +1835,7 @@ private fun CollapsedHomeWithPillPlayer(
     var showSearchBar by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
 
-    val glassScope = rememberCoroutineScope()
-    val glassLayer = rememberGraphicsLayer()
     val glassCapture = remember { PillGlassCapture() }
-    glassCapture.layer = glassLayer
-    LaunchedEffect(glassLayer) {
-        while (true) {
-            delay(50)
-            try {
-                glassCapture.blurred = glassLayer.toImageBitmap()
-            } catch (_: Throwable) {
-            }
-        }
-    }
 
     val filteredTracks = remember(tracks, searchQuery, selectedCategoryFilter) {
         val byCategory = if (selectedCategoryFilter != null) {
@@ -2024,18 +2011,36 @@ private fun CollapsedHomeWithPillPlayer(
                         val now = System.currentTimeMillis()
                         if (now - glassCapture.lastRecordMs >= 66L) {
                             glassCapture.lastRecordMs = now
-                            val layerSize = IntSize(
-                                (size.width * PillGlassCaptureScale).toInt().coerceAtLeast(1),
-                                (size.height * PillGlassCaptureScale).toInt().coerceAtLeast(1)
-                            )
-                            glassScope.launch {
+                            val w = size.width.toInt()
+                            val h = size.height.toInt()
+                            if (w > 0 && h > 0) {
                                 try {
-                                    glassLayer.record(this@drawWithContent, layoutDirection, layerSize) {
-                                        scale(PillGlassCaptureScale, Offset.Zero) {
-                                            this@drawWithContent.drawContent()
-                                        }
+                                    val pw = (w * PillGlassCaptureScale).toInt().coerceAtLeast(1)
+                                    val ph = (h * PillGlassCaptureScale).toInt().coerceAtLeast(1)
+                                    val pc = glassCapture.picture.beginRecording(pw, ph)
+                                    pc.save()
+                                    pc.scale(PillGlassCaptureScale, PillGlassCaptureScale)
+                                    val pictureCanvas = androidx.compose.ui.graphics.Canvas(pc)
+                                    draw(this, layoutDirection, pictureCanvas, size) {
+                                        this@drawWithContent.drawContent()
                                     }
+                                    pc.restore()
+                                    glassCapture.picture.endRecording()
+                                    var bmp = glassCapture.bitmap
+                                    if (bmp == null || bmp.width != pw || bmp.height != ph) {
+                                        bmp = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+                                        glassCapture.bitmap = bmp
+                                    } else {
+                                        bmp.eraseColor(0)
+                                    }
+                                    android.graphics.Canvas(bmp).drawPicture(glassCapture.picture)
+                                    glassCapture.image = bmp.asImageBitmap()
+                                    glassCapture.version++
                                 } catch (_: Throwable) {
+                                    try {
+                                        glassCapture.picture.endRecording()
+                                    } catch (_: Throwable) {
+                                    }
                                 }
                             }
                         }
@@ -2515,33 +2520,32 @@ private fun SwayFloatingPillMiniPlayer(
                 .onGloballyPositioned { glassCapture?.pillOrigin = it.positionInWindow() }
                 .drawBehind {
                     val capture = glassCapture
-                    val bmp = capture?.blurred
-                    var useBlur = false
-                    var srcX = 0
-                    var srcY = 0
-                    var srcW = 0
-                    var srcH = 0
-                    if (capture != null && bmp != null && capture.contentReady &&
-                        bmp.width > 0 && bmp.height > 0
-                    ) {
-                        srcX = ((capture.pillOrigin.x - capture.contentOrigin.x) * PillGlassCaptureScale).toInt()
-                        srcY = ((capture.pillOrigin.y - capture.contentOrigin.y) * PillGlassCaptureScale).toInt()
-                        srcW = (size.width * PillGlassCaptureScale).toInt()
-                        srcH = (size.height * PillGlassCaptureScale).toInt()
-                        useBlur = srcX >= 0 && srcY >= 0 && srcX < bmp.width && srcY < bmp.height &&
-                            srcW > 0 && srcH > 0 && srcW <= bmp.width - srcX && srcH <= bmp.height - srcY
+                    val snapshotVersion = capture?.version ?: 0
+                    val img = if (snapshotVersion >= 0) capture?.image else null
+                    var drew = false
+                    if (capture != null && img != null && capture.contentReady) {
+                        try {
+                            val srcX = ((capture.pillOrigin.x - capture.contentOrigin.x) * PillGlassCaptureScale).toInt()
+                                .coerceIn(0, img.width - 1)
+                            val srcY = ((capture.pillOrigin.y - capture.contentOrigin.y) * PillGlassCaptureScale).toInt()
+                                .coerceIn(0, img.height - 1)
+                            val srcW = (size.width * PillGlassCaptureScale).toInt()
+                                .coerceIn(1, img.width - srcX)
+                            val srcH = (size.height * PillGlassCaptureScale).toInt()
+                                .coerceIn(1, img.height - srcY)
+                            drawImage(
+                                image = img,
+                                srcOffset = IntOffset(srcX, srcY),
+                                srcSize = IntSize(srcW, srcH),
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                                filterQuality = FilterQuality.High
+                            )
+                            drew = true
+                        } catch (_: Throwable) {
+                        }
                     }
-                    if (useBlur && bmp != null) {
-                        drawImage(
-                            image = bmp,
-                            srcOffset = IntOffset(srcX, srcY),
-                            srcSize = IntSize(srcW, srcH),
-                            dstOffset = IntOffset.Zero,
-                            dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
-                            filterQuality = FilterQuality.High
-                        )
-                    }
-                    drawRect(Color.Black.copy(alpha = if (useBlur) 0.18f else 0.32f))
+                    drawRect(Color.Black.copy(alpha = if (drew) 0.30f else 0.32f))
                 }
         )
         Row(
@@ -3223,15 +3227,17 @@ private data class PlaybackMetadata(
     val durationMs: Long
 )
 
-private const val PillGlassCaptureScale = 0.15f
+private const val PillGlassCaptureScale = 0.2f
 
 private class PillGlassCapture {
-    var layer: GraphicsLayer? = null
+    val picture = Picture()
+    var bitmap: Bitmap? = null
+    var image: ImageBitmap? = null
     var contentOrigin: Offset = Offset.Zero
     var pillOrigin: Offset = Offset.Zero
     var contentReady: Boolean = false
     var lastRecordMs: Long = 0L
-    var blurred by mutableStateOf<ImageBitmap?>(null)
+    var version by mutableStateOf(0)
 }
 
 private data class NotifAssets(
