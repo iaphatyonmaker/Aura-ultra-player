@@ -2034,7 +2034,21 @@ private fun CollapsedHomeWithPillPlayer(
                                         bmp.eraseColor(0)
                                     }
                                     android.graphics.Canvas(bmp).drawPicture(glassCapture.picture)
-                                    glassCapture.image = bmp.asImageBitmap()
+                                    val sw = (pw * PillGlassBlurFactor).toInt().coerceAtLeast(1)
+                                    val sh = (ph * PillGlassBlurFactor).toInt().coerceAtLeast(1)
+                                    var small = glassCapture.smallBitmap
+                                    if (small == null || small.width != sw || small.height != sh) {
+                                        small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+                                        glassCapture.smallBitmap = small
+                                    } else {
+                                        small.eraseColor(0)
+                                    }
+                                    val sc = android.graphics.Canvas(small)
+                                    sc.scale(sw.toFloat() / pw, sh.toFloat() / ph)
+                                    val paint = Paint()
+                                    paint.isFilterBitmap = true
+                                    sc.drawBitmap(bmp, 0f, 0f, paint)
+                                    glassCapture.image = small.asImageBitmap()
                                     glassCapture.version++
                                 } catch (_: Throwable) {
                                     try {
@@ -2525,13 +2539,13 @@ private fun SwayFloatingPillMiniPlayer(
                     var drew = false
                     if (capture != null && img != null && capture.contentReady) {
                         try {
-                            val srcX = ((capture.pillOrigin.x - capture.contentOrigin.x) * PillGlassCaptureScale).toInt()
+                            val srcX = ((capture.pillOrigin.x - capture.contentOrigin.x) * PillGlassMapScale).toInt()
                                 .coerceIn(0, img.width - 1)
-                            val srcY = ((capture.pillOrigin.y - capture.contentOrigin.y) * PillGlassCaptureScale).toInt()
+                            val srcY = ((capture.pillOrigin.y - capture.contentOrigin.y) * PillGlassMapScale).toInt()
                                 .coerceIn(0, img.height - 1)
-                            val srcW = (size.width * PillGlassCaptureScale).toInt()
+                            val srcW = (size.width * PillGlassMapScale).toInt()
                                 .coerceIn(1, img.width - srcX)
-                            val srcH = (size.height * PillGlassCaptureScale).toInt()
+                            val srcH = (size.height * PillGlassMapScale).toInt()
                                 .coerceIn(1, img.height - srcY)
                             drawImage(
                                 image = img,
@@ -3228,10 +3242,13 @@ private data class PlaybackMetadata(
 )
 
 private const val PillGlassCaptureScale = 0.2f
+private const val PillGlassBlurFactor = 0.25f
+private const val PillGlassMapScale = PillGlassCaptureScale * PillGlassBlurFactor
 
 private class PillGlassCapture {
     val picture = Picture()
     var bitmap: Bitmap? = null
+    var smallBitmap: Bitmap? = null
     var image: ImageBitmap? = null
     var contentOrigin: Offset = Offset.Zero
     var pillOrigin: Offset = Offset.Zero
