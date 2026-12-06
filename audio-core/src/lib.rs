@@ -78,10 +78,10 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetLastError(
-    mut env: JNIEnv,
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetLastError<'local>(
+    mut env: JNIEnv<'local>,
     _class: JClass,
-) -> JString {
+) -> JString<'local> {
     let value = get_last_engine_error()
         .lock()
         .map(|e| e.clone())
