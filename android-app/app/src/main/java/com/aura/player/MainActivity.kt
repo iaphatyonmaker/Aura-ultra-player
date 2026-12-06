@@ -446,7 +446,8 @@ private fun showPlaybackTraceIfCrashed(context: Context) {
         if (!file.exists()) return
         val text = file.readText().take(500)
         file.delete()
-        if (!text.contains("Leyendo el archivo")) return
+        val interesting = text.contains("FALLO") || text.contains("Bloqueado") || text.contains("Leyendo el archivo")
+        if (!interesting) return
         android.app.AlertDialog.Builder(context)
             .setTitle("Aura — diagnóstico de cierre")
             .setMessage("La app se cerró de golpe durante la reproducción. Últimos pasos registrados:\n\n$text")
@@ -536,6 +537,13 @@ class MainActivity : ComponentActivity() {
             }
             EngineGate.ready = ok
             EngineGate.failed = !ok
+            val engineError = if (!ok && libOk) {
+                try {
+                    AudioBridge.nativeGetLastError()
+                } catch (_: Throwable) {
+                    ""
+                }
+            } else ""
             val bits = if (ok) {
                 try {
                     AudioBridge.nativeGetPrecisionBits()
@@ -550,6 +558,7 @@ class MainActivity : ComponentActivity() {
                 when {
                     ok -> "Motor de audio: OK ($bits bits)"
                     !libOk -> "FALLO: la librería del motor no cargó en este sistema"
+                    engineError.isNotBlank() -> "FALLO canal de audio: $engineError"
                     else -> "FALLO: el motor no pudo abrir el canal de audio"
                 }
             )
@@ -744,7 +753,12 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
         if (!AudioBridge.isNativeLibraryLoaded() || EngineGate.failed) {
-            tracePlaybackStep(context, "Bloqueado: motor de audio no disponible")
+            val reason = try {
+                AudioBridge.nativeGetLastError()
+            } catch (_: Throwable) {
+                ""
+            }
+            tracePlaybackStep(context, "Bloqueado: motor de audio no disponible — $reason")
             android.widget.Toast.makeText(
                 context,
                 "El motor de audio no está disponible en este teléfono",

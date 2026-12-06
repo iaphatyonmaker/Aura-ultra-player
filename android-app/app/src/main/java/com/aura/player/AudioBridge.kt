@@ -22,6 +22,9 @@ object AudioBridge {
     external fun nativeGetPrecisionBits(): Int
 
     @JvmStatic
+    external fun nativeGetLastError(): String
+
+    @JvmStatic
     external fun nativeLoadFile(path: String): Boolean
 
     @JvmStatic

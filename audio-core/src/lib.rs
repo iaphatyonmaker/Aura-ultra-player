@@ -38,6 +38,12 @@ fn get_controller() -> &'static Mutex<AudioEngineController> {
     })
 }
 
+static LAST_ENGINE_ERROR: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn get_last_engine_error() -> &'static Mutex<String> {
+    LAST_ENGINE_ERROR.get_or_init(|| Mutex::new(String::new()))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
     _env: JNIEnv,
@@ -55,12 +61,32 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
                 ctrl.active_sample_rate = sr;
                 ctrl.state.eq_params.set_sample_rate(sr);
                 ctrl.engine = Some(engine);
+                if let Ok(mut err) = get_last_engine_error().lock() {
+                    err.clear();
+                }
             }
-            Err(_) => return JNI_FALSE,
+            Err(e) => {
+                if let Ok(mut err) = get_last_engine_error().lock() {
+                    *err = e;
+                }
+                return JNI_FALSE;
+            }
         }
     }
 
     JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetLastError(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> JString {
+    let value = get_last_engine_error()
+        .lock()
+        .map(|e| e.clone())
+        .unwrap_or_default();
+    env.new_string(value).expect("new_string")
 }
 
 #[no_mangle]
@@ -111,11 +137,21 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
             old_engine.stop();
         }
         let state_clone = Arc::clone(&ctrl.state);
-        if let Ok(new_engine) = OboeEngine::start(state_clone, Some(track_rate)) {
-            let sr = new_engine.sample_rate.max(1) as u32;
-            ctrl.active_sample_rate = sr;
-            ctrl.state.eq_params.set_sample_rate(sr);
-            ctrl.engine = Some(new_engine);
+        match OboeEngine::start(state_clone, Some(track_rate)) {
+            Ok(new_engine) => {
+                let sr = new_engine.sample_rate.max(1) as u32;
+                ctrl.active_sample_rate = sr;
+                ctrl.state.eq_params.set_sample_rate(sr);
+                ctrl.engine = Some(new_engine);
+                if let Ok(mut err) = get_last_engine_error().lock() {
+                    err.clear();
+                }
+            }
+            Err(e) => {
+                if let Ok(mut err) = get_last_engine_error().lock() {
+                    *err = e;
+                }
+            }
         }
     }
 
