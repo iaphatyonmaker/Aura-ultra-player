@@ -81,6 +81,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -89,6 +91,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.GraphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -99,9 +102,13 @@ import androidx.collection.LruCache
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +116,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
@@ -1827,6 +1836,20 @@ private fun CollapsedHomeWithPillPlayer(
     var showSearchBar by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
 
+    val glassScope = rememberCoroutineScope()
+    val glassLayer = rememberGraphicsLayer()
+    val glassCapture = remember { PillGlassCapture() }
+    glassCapture.layer = glassLayer
+    LaunchedEffect(glassLayer) {
+        while (true) {
+            delay(50)
+            try {
+                glassCapture.blurred = glassLayer.toImageBitmap()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     val filteredTracks = remember(tracks, searchQuery, selectedCategoryFilter) {
         val byCategory = if (selectedCategoryFilter != null) {
             val (sec, catName) = selectedCategoryFilter
@@ -1993,6 +2016,31 @@ private fun CollapsedHomeWithPillPlayer(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned {
+                        glassCapture.contentOrigin = it.positionInWindow()
+                        glassCapture.contentReady = true
+                    }
+                    .drawWithContent {
+                        val now = System.currentTimeMillis()
+                        if (now - glassCapture.lastRecordMs >= 66L) {
+                            glassCapture.lastRecordMs = now
+                            val layerSize = IntSize(
+                                (size.width * PillGlassCaptureScale).toInt().coerceAtLeast(1),
+                                (size.height * PillGlassCaptureScale).toInt().coerceAtLeast(1)
+                            )
+                            glassScope.launch {
+                                try {
+                                    glassLayer.record(density, layoutDirection, layerSize) {
+                                        scale(PillGlassCaptureScale, Offset.Zero) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                        drawContent()
+                    }
                     .padding(horizontal = 18.dp)
             ) {
             Spacer(modifier = Modifier.height(4.dp))
@@ -2381,7 +2429,8 @@ private fun CollapsedHomeWithPillPlayer(
                     isPlaying = isPlaying,
                     onTogglePlay = onTogglePlay,
                     onSkipNext = onSkipNext,
-                    onExpand = onExpand
+                    onExpand = onExpand,
+                    glassCapture = glassCapture
                 )
             }
         }
@@ -2424,7 +2473,8 @@ private fun SwayFloatingPillMiniPlayer(
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onSkipNext: () -> Unit,
-    onExpand: () -> Unit
+    onExpand: () -> Unit,
+    glassCapture: PillGlassCapture? = null
 ) {
     var dragUp by remember { mutableFloatStateOf(0f) }
     var discRotation by remember { mutableFloatStateOf(0f) }
@@ -2462,7 +2512,37 @@ private fun SwayFloatingPillMiniPlayer(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(Color.Black.copy(alpha = 0.32f))
+                .onGloballyPositioned { glassCapture?.pillOrigin = it.positionInWindow() }
+                .drawBehind {
+                    val capture = glassCapture
+                    val bmp = capture?.blurred
+                    var useBlur = false
+                    var srcX = 0
+                    var srcY = 0
+                    var srcW = 0
+                    var srcH = 0
+                    if (capture != null && bmp != null && capture.contentReady &&
+                        bmp.width > 0 && bmp.height > 0
+                    ) {
+                        srcX = ((capture.pillOrigin.x - capture.contentOrigin.x) * PillGlassCaptureScale).toInt()
+                        srcY = ((capture.pillOrigin.y - capture.contentOrigin.y) * PillGlassCaptureScale).toInt()
+                        srcW = (size.width * PillGlassCaptureScale).toInt()
+                        srcH = (size.height * PillGlassCaptureScale).toInt()
+                        useBlur = srcX >= 0 && srcY >= 0 && srcX < bmp.width && srcY < bmp.height &&
+                            srcW > 0 && srcH > 0 && srcW <= bmp.width - srcX && srcH <= bmp.height - srcY
+                    }
+                    if (useBlur && bmp != null) {
+                        drawImage(
+                            image = bmp,
+                            srcOffset = IntOffset(srcX, srcY),
+                            srcSize = IntSize(srcW, srcH),
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                            filterQuality = FilterQuality.High
+                        )
+                    }
+                    drawRect(Color.Black.copy(alpha = if (useBlur) 0.18f else 0.32f))
+                }
         )
         Row(
             modifier = Modifier
@@ -3142,6 +3222,17 @@ private data class PlaybackMetadata(
     val artist: String,
     val durationMs: Long
 )
+
+private const val PillGlassCaptureScale = 0.15f
+
+private class PillGlassCapture {
+    var layer: GraphicsLayer? = null
+    var contentOrigin: Offset = Offset.Zero
+    var pillOrigin: Offset = Offset.Zero
+    var contentReady: Boolean = false
+    var lastRecordMs: Long = 0L
+    var blurred by mutableStateOf<ImageBitmap?>(null)
+}
 
 private data class NotifAssets(
     val title: String,
