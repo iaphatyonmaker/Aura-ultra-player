@@ -26,10 +26,12 @@ jobs:
           mkdir -p android-app/app/src/main/jniLibs
           cd audio-core
           RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-lc++_shared" ANDROID_NDK_HOME="$NDK_PATH" cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-app/app/src/main/jniLibs build --release
-          SYSROOT="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
-          cp "$SYSROOT/aarch64-linux-android/libc++_shared.so" ../android-app/app/src/main/jniLibs/arm64-v8a/
-          cp "$SYSROOT/armv7a-linux-androideabi/libc++_shared.so" ../android-app/app/src/main/jniLibs/armeabi-v7a/
-          cp "$SYSROOT/x86_64-linux-android/libc++_shared.so" ../android-app/app/src/main/jniLibs/x86_64/
+          for T in aarch64-linux-android:arm64-v8a armv7a-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
+            TRIPLE="${T%%:*}"
+            ABI="${T##*:}"
+            SRC=$(find "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TRIPLE" -name libc++_shared.so | sort | tail -n 1)
+            cp "$SRC" "../android-app/app/src/main/jniLibs/$ABI/"
+          done
           ls -la ../android-app/app/src/main/jniLibs/arm64-v8a/
 
       - name: Configurar Java 17
