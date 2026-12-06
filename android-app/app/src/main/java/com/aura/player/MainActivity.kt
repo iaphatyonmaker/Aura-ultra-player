@@ -446,13 +446,30 @@ private fun showPlaybackTraceIfCrashed(context: Context) {
         if (!file.exists()) return
         val text = file.readText().take(500)
         file.delete()
+        if (!text.contains("Leyendo el archivo")) return
         android.app.AlertDialog.Builder(context)
             .setTitle("Aura — diagnóstico de cierre")
             .setMessage("La app se cerró de golpe durante la reproducción. Últimos pasos registrados:\n\n$text")
-            .setPositiveButton("Cerrar", null)
+            .setPositiveButton("Copiar") { _, _ ->
+                try {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Aura", text))
+                    android.widget.Toast.makeText(context, "Diagnóstico copiado — pégalo en el chat", android.widget.Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {
+                }
+            }
+            .setNegativeButton("Cerrar", null)
             .show()
     } catch (_: Exception) {
     }
+}
+
+private object EngineGate {
+    @Volatile
+    var ready: Boolean = false
+
+    @Volatile
+    var failed: Boolean = false
 }
 
 private fun loadPlaybackState(context: Context): SavedPlayback? {
@@ -516,6 +533,8 @@ class MainActivity : ComponentActivity() {
             } catch (_: Throwable) {
                 false
             }
+            EngineGate.ready = ok
+            EngineGate.failed = !ok
             val bits = if (ok) {
                 try {
                     AudioBridge.nativeGetPrecisionBits()
@@ -525,6 +544,10 @@ class MainActivity : ComponentActivity() {
             } else 0
             coreReady = ok
             precisionBits = bits
+            tracePlaybackStep(
+                applicationContext,
+                if (ok) "Motor de audio: OK ($bits bits)" else "FALLO al inicializar el motor de audio"
+            )
         }.start()
 
         setContent {
@@ -715,6 +738,15 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
+        if (!AudioBridge.isNativeLibraryLoaded() || EngineGate.failed) {
+            tracePlaybackStep(context, "Bloqueado: motor de audio no disponible")
+            android.widget.Toast.makeText(
+                context,
+                "El motor de audio no está disponible en este teléfono",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         val rawTrack = targetQueue[idx]
         if (rawTrack.isExternalStorage && (!allowExternalStorage || !hasReadPermission(context, rawTrack.folderUri))) {
             return
