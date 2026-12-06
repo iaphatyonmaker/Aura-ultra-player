@@ -1986,11 +1986,15 @@ private fun CollapsedHomeWithPillPlayer(
             )
         }
 
-        Column(
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 18.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp)
+            ) {
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2087,7 +2091,7 @@ private fun CollapsedHomeWithPillPlayer(
             } else if (activeSection == LibrarySection.FOLDERS && selectedCategoryFilter == null) {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp)
+                    contentPadding = PaddingValues(bottom = 100.dp)
                 ) {
                     item {
                         Row(
@@ -2206,7 +2210,7 @@ private fun CollapsedHomeWithPillPlayer(
                     LazyColumn(
                         state = categoriesListState,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 14.dp)
+                        contentPadding = PaddingValues(bottom = 100.dp)
                     ) {
                         items(categories, key = { it.name }) { cat ->
                             val firstArt = cat.tracks.firstOrNull()?.let { rememberTrackArtwork(it) }
@@ -2277,7 +2281,7 @@ private fun CollapsedHomeWithPillPlayer(
                     LazyColumn(
                         state = songsListState,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
+                        contentPadding = PaddingValues(bottom = 100.dp)
                     ) {
                         itemsIndexed(filteredTracks, key = { _, item -> item.uri.toString() }) { index, item ->
                             val isCurrent = currentTrack?.uri?.toString() == item.uri.toString()
@@ -2368,17 +2372,19 @@ private fun CollapsedHomeWithPillPlayer(
                     }
                 }
             }
+            }
+            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                SwayFloatingPillMiniPlayer(
+                    trackName = currentTrackName,
+                    subtitle = currentSubtitle,
+                    artwork = currentTrack?.artwork,
+                    isPlaying = isPlaying,
+                    onTogglePlay = onTogglePlay,
+                    onSkipNext = onSkipNext,
+                    onExpand = onExpand
+                )
+            }
         }
-
-        SwayFloatingPillMiniPlayer(
-            trackName = currentTrackName,
-            subtitle = currentSubtitle,
-            artwork = currentTrack?.artwork,
-            isPlaying = isPlaying,
-            onTogglePlay = onTogglePlay,
-            onSkipNext = onSkipNext,
-            onExpand = onExpand
-        )
     }
 }
 
