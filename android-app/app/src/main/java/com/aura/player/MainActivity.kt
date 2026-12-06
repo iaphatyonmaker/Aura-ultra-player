@@ -666,6 +666,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             AudioBridge.nativePause()
             isPlaying = false
         }
+        AuraPlaybackService.refreshFromState(context)
     }
 
     var playRequestGeneration = 0
@@ -3177,6 +3178,7 @@ class AuraPlaybackService : Service() {
     private var lastAdvanceMs = 0L
     private var lastKnownUri: String? = null
     private var lastNotifKey: String? = null
+    private var isForeground: Boolean = false
     private var lastProgressPostMs = 0L
     private var cachedArtworkUri: String? = null
     private var cachedArtwork: Bitmap? = null
@@ -3248,9 +3250,13 @@ class AuraPlaybackService : Service() {
                 ACTION_NEXT -> handleNextCommand()
                 ACTION_PREVIOUS -> handlePreviousCommand()
                 ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
+                else -> Unit
             }
-            startForegroundCompat()
-            refreshNotification()
+            if (isForeground) {
+                refreshNotification()
+            } else {
+                startForegroundCompat()
+            }
         } catch (t: Throwable) {
             recordServiceError(applicationContext, t)
             try {
@@ -3269,6 +3275,7 @@ class AuraPlaybackService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(pollRunnable)
+        isForeground = false
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -3759,6 +3766,7 @@ class AuraPlaybackService : Service() {
             minimalNotification(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         )
+        isForeground = true
         lastNotifKey = null
         refreshNotification()
     }
@@ -3807,6 +3815,7 @@ class AuraPlaybackService : Service() {
         private const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
         private const val ACTION_PREVIOUS = "com.aura.ultraplayer.action.PREVIOUS"
         private const val ACTION_SEEK = "com.aura.ultraplayer.action.SEEK"
+        private const val ACTION_REFRESH = "com.aura.ultraplayer.action.REFRESH"
         private const val EXTRA_SEEK_FRACTION = "seek_fraction"
 
         private val seekZoneIds = intArrayOf(
@@ -3834,6 +3843,16 @@ class AuraPlaybackService : Service() {
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, AuraPlaybackService::class.java))
+        }
+
+        fun refreshFromState(context: Context) {
+            if (!isRunning) return
+            try {
+                context.startService(
+                    Intent(context, AuraPlaybackService::class.java).apply { action = ACTION_REFRESH }
+                )
+            } catch (_: Throwable) {
+            }
         }
 
         fun stop(context: Context) {
