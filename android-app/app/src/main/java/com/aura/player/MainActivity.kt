@@ -2459,9 +2459,11 @@ private fun SwayFloatingPillMiniPlayer(
             }
             .clickable { onExpand() }
     ) {
-        Box(modifier = Modifier.matchParentSize()) {
-            BlurredCoverBackdrop(artwork = artwork, darkAlpha = 0.55f)
-        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(Color.Black.copy(alpha = 0.50f))
+        )
         Row(
             modifier = Modifier
                 .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
