@@ -528,7 +528,8 @@ class MainActivity : ComponentActivity() {
         var coreReady by mutableStateOf(false)
         var precisionBits by mutableIntStateOf(0)
         Thread {
-            val ok = try {
+            val libOk = AudioBridge.isNativeLibraryLoaded()
+            val ok = libOk && try {
                 AudioBridge.nativeInit()
             } catch (_: Throwable) {
                 false
@@ -546,7 +547,11 @@ class MainActivity : ComponentActivity() {
             precisionBits = bits
             tracePlaybackStep(
                 applicationContext,
-                if (ok) "Motor de audio: OK ($bits bits)" else "FALLO al inicializar el motor de audio"
+                when {
+                    ok -> "Motor de audio: OK ($bits bits)"
+                    !libOk -> "FALLO: la librería del motor no cargó en este sistema"
+                    else -> "FALLO: el motor no pudo abrir el canal de audio"
+                }
             )
         }.start()
 

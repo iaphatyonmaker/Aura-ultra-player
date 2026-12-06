@@ -166,6 +166,28 @@ fn open_stream_with_mode(
         .map_err(|e| format!("Error abriendo stream Oboe en modo {mode_label}: {e:?}"))
 }
 
+fn open_stream_compatible(
+    state: &Arc<PlaybackState>,
+) -> Result<AudioStreamAsync<Output, AuraOboeCallback>, String> {
+    let initial_sr = DefaultStreamValues::get_sample_rate().max(44_100) as u32;
+    state.eq_params.set_sample_rate(initial_sr);
+    let eq_proc = BiquadEq5Processor::new(Arc::clone(&state.eq_params), initial_sr);
+
+    let callback = AuraOboeCallback {
+        state: Arc::clone(state),
+        eq: eq_proc,
+        scratch_f64: vec![0.0; 4096],
+    };
+
+    AudioStreamBuilder::default()
+        .set_sharing_mode(SharingMode::Shared)
+        .set_format::<f32>()
+        .set_channel_count::<Stereo>()
+        .set_callback(callback)
+        .open_stream()
+        .map_err(|e| format!("Error abriendo stream Oboe en modo compatible: {e:?}"))
+}
+
 impl OboeEngine {
     pub fn start(state: Arc<PlaybackState>, preferred_sample_rate: Option<i32>) -> Result<Self, String> {
         let target_rate = preferred_sample_rate
@@ -184,7 +206,13 @@ impl OboeEngine {
             }
             Err(e) => {
                 log::warn!("Aura: modo exclusivo no disponible, usando modo compartido: {e}");
-                open_stream_with_mode(&state, target_rate, SharingMode::Shared, "compartido")?
+                match open_stream_with_mode(&state, target_rate, SharingMode::Shared, "compartido") {
+                    Ok(s) => s,
+                    Err(e2) => {
+                        log::warn!("Aura: modo compartido no disponible, usando modo compatible: {e2}");
+                        open_stream_compatible(&state)?
+                    }
+                }
             }
         };
 

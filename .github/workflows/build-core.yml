@@ -25,7 +25,7 @@ jobs:
           echo "Usando NDK en: $NDK_PATH"
           mkdir -p android-app/app/src/main/jniLibs
           cd audio-core
-          ANDROID_NDK_HOME="$NDK_PATH" cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-app/app/src/main/jniLibs build --release
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" ANDROID_NDK_HOME="$NDK_PATH" cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-app/app/src/main/jniLibs build --release
           ls -la ../android-app/app/src/main/jniLibs/arm64-v8a/
 
       - name: Configurar Java 17
