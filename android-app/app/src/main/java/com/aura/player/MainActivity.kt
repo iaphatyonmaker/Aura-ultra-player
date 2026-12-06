@@ -537,7 +537,7 @@ class MainActivity : ComponentActivity() {
             }
             EngineGate.ready = ok
             EngineGate.failed = !ok
-            val engineError = if (!ok && libOk) {
+            val engineError = if (!ok) {
                 try {
                     AudioBridge.nativeGetLastError()
                 } catch (_: Throwable) {
@@ -557,9 +557,9 @@ class MainActivity : ComponentActivity() {
                 applicationContext,
                 when {
                     ok -> "Motor de audio: OK ($bits bits)"
-                    !libOk -> "FALLO: la librería del motor no cargó en este sistema"
+                    !libOk -> "FALLO: la librería del motor no cargó en este sistema — ${AudioBridge.loadError ?: "(sin detalle)"}"
                     engineError.isNotBlank() -> "FALLO canal de audio: $engineError"
-                    else -> "FALLO: el motor no pudo abrir el canal de audio"
+                    else -> "FALLO: el motor no pudo abrir el canal de audio (sin detalle)"
                 }
             )
         }.start()
@@ -753,20 +753,28 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun playFromQueue(targetQueue: List<LibraryTrack>, idx: Int) {
         if (targetQueue.isEmpty() || idx !in targetQueue.indices) return
         if (!AudioBridge.isNativeLibraryLoaded() || EngineGate.failed) {
-            val reason = try {
-                AudioBridge.nativeGetLastError()
-            } catch (_: Throwable) {
-                ""
+            val libOk = AudioBridge.isNativeLibraryLoaded()
+            val reason = if (libOk) {
+                try {
+                    AudioBridge.nativeGetLastError()
+                } catch (t: Throwable) {
+                    "${t.javaClass.simpleName}: ${t.message ?: "(sin mensaje)"}"
+                }
+            } else ""
+            val detail = when {
+                !libOk -> "La librería del motor no cargó — ${AudioBridge.loadError ?: "(sin detalle)"}"
+                reason.isNotBlank() -> reason
+                else -> "(sin detalle del motor)"
             }
-            tracePlaybackStep(context, "Bloqueado: motor de audio no disponible — $reason")
+            tracePlaybackStep(context, "Bloqueado: motor de audio no disponible — $detail")
             val dialogShown = try {
                 android.app.AlertDialog.Builder(context)
                     .setTitle("Aura — diagnóstico del motor")
-                    .setMessage("El motor de audio no pudo iniciarse en este teléfono.\n\nDetalle del motor:\n$reason")
+                    .setMessage("El motor de audio no pudo iniciarse en este teléfono.\n\nLibrería cargada: ${if (libOk) "sí" else "no"}\n\nDetalle:\n$detail")
                     .setPositiveButton("Copiar") { _, _ ->
                         try {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Aura", reason))
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Aura", detail))
                             android.widget.Toast.makeText(context, "Diagnóstico copiado — pégalo en el chat", android.widget.Toast.LENGTH_LONG).show()
                         } catch (_: Exception) {
                         }

@@ -4,11 +4,16 @@ object AudioBridge {
     @Volatile
     private var libraryLoaded: Boolean = false
 
+    @Volatile
+    var loadError: String? = null
+        private set
+
     init {
         libraryLoaded = try {
             System.loadLibrary("aura_audio_core")
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            loadError = "${t.javaClass.simpleName}: ${t.message ?: "(sin mensaje)"}"
             false
         }
     }
