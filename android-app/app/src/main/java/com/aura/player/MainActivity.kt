@@ -91,7 +91,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.GraphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -103,6 +102,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2030,7 +2030,7 @@ private fun CollapsedHomeWithPillPlayer(
                             )
                             glassScope.launch {
                                 try {
-                                    glassLayer.record(density, layoutDirection, layerSize) {
+                                    glassLayer.record(this@drawWithContent, layoutDirection, layerSize) {
                                         scale(PillGlassCaptureScale, Offset.Zero) {
                                             this@drawWithContent.drawContent()
                                         }
