@@ -523,8 +523,8 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         installCrashCapture(applicationContext)
-        showPlaybackTraceIfCrashed(applicationContext)
         showLastCrashIfAny(applicationContext)
+        showPlaybackTraceIfCrashed(applicationContext)
         BackgroundLibraryManager.loadCacheNow(applicationContext)
         var coreReady by mutableStateOf(false)
         var precisionBits by mutableIntStateOf(0)
@@ -759,11 +759,31 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 ""
             }
             tracePlaybackStep(context, "Bloqueado: motor de audio no disponible — $reason")
-            android.widget.Toast.makeText(
-                context,
-                "El motor de audio no está disponible en este teléfono",
-                android.widget.Toast.LENGTH_LONG
-            ).show()
+            val dialogShown = try {
+                android.app.AlertDialog.Builder(context)
+                    .setTitle("Aura — diagnóstico del motor")
+                    .setMessage("El motor de audio no pudo iniciarse en este teléfono.\n\nDetalle del motor:\n$reason")
+                    .setPositiveButton("Copiar") { _, _ ->
+                        try {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Aura", reason))
+                            android.widget.Toast.makeText(context, "Diagnóstico copiado — pégalo en el chat", android.widget.Toast.LENGTH_LONG).show()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    .setNegativeButton("Cerrar", null)
+                    .show()
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (!dialogShown) {
+                android.widget.Toast.makeText(
+                    context,
+                    "El motor de audio no está disponible en este teléfono",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
             return
         }
         val rawTrack = targetQueue[idx]
