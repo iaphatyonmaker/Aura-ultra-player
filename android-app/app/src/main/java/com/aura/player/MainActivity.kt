@@ -2462,7 +2462,7 @@ private fun SwayFloatingPillMiniPlayer(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(Color.Black.copy(alpha = 0.50f))
+                .background(Color.Black.copy(alpha = 0.32f))
         )
         Row(
             modifier = Modifier
