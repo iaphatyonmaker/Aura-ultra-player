@@ -424,6 +424,37 @@ private fun savePlaybackState(context: Context) {
     }
 }
 
+private fun tracePlaybackStep(context: Context, step: String) {
+    try {
+        val stamp = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
+        context.getFileStreamPath("aura_trace.txt").appendText("$stamp · $step\n")
+    } catch (_: Exception) {
+    }
+}
+
+private fun clearPlaybackTrace(context: Context) {
+    try {
+        context.getFileStreamPath("aura_trace.txt").delete()
+    } catch (_: Exception) {
+    }
+}
+
+private fun showPlaybackTraceIfCrashed(context: Context) {
+    try {
+        if (context.getFileStreamPath("aura_crash.txt").exists()) return
+        val file = context.getFileStreamPath("aura_trace.txt")
+        if (!file.exists()) return
+        val text = file.readText().take(500)
+        file.delete()
+        android.app.AlertDialog.Builder(context)
+            .setTitle("Aura — diagnóstico de cierre")
+            .setMessage("La app se cerró de golpe durante la reproducción. Últimos pasos registrados:\n\n$text")
+            .setPositiveButton("Cerrar", null)
+            .show()
+    } catch (_: Exception) {
+    }
+}
+
 private fun loadPlaybackState(context: Context): SavedPlayback? {
     return try {
         val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
@@ -474,6 +505,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         installCrashCapture(applicationContext)
+        showPlaybackTraceIfCrashed(applicationContext)
         showLastCrashIfAny(applicationContext)
         BackgroundLibraryManager.loadCacheNow(applicationContext)
         var coreReady by mutableStateOf(false)
@@ -659,14 +691,23 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun setPlaybackPlaying(play: Boolean) {
         PlaybackStateHolder.wasPlaying = play
         if (play) {
+            tracePlaybackStep(context, "Abriendo el stream de audio")
             AudioBridge.nativePlay()
             isPlaying = true
-            if (!AuraPlaybackService.isRunning) AuraPlaybackService.start(context)
+            if (!AuraPlaybackService.isRunning) {
+                tracePlaybackStep(context, "Iniciando el servicio de notificación")
+                AuraPlaybackService.start(context)
+            }
         } else {
             AudioBridge.nativePause()
             isPlaying = false
         }
         AuraPlaybackService.refreshFromState(context)
+        if (play) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                clearPlaybackTrace(context)
+            }, 3000L)
+        }
     }
 
     var playRequestGeneration = 0
@@ -694,6 +735,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         Thread {
             synchronized(playLoadLock) {
                 if (generation != playRequestGeneration) return@Thread
+                tracePlaybackStep(appContext, "Leyendo el archivo ($trackName)")
                 val loaded = loadTrackInRust(appContext, trackUri)
                 if (generation != playRequestGeneration) return@Thread
                 if (loaded) {
@@ -708,6 +750,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     trackFormat = detectAudioFormat(appContext, trackUri, trackName)
                     setPlaybackPlaying(true)
                 } else {
+                    clearPlaybackTrace(appContext)
                     durationSeconds = 0.0
                     sampleRateHz = 0
                     trackFormat = "LOSSLESS"
