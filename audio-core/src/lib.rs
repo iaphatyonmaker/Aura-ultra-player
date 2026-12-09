@@ -600,6 +600,30 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetSampleRate
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetOutputSampleRate(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    get_controller()
+        .lock()
+        .ok()
+        .and_then(|ctrl| ctrl.engine.as_ref().map(|engine| engine.sample_rate as jint))
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetOutputDeviceId(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    get_controller()
+        .lock()
+        .ok()
+        .and_then(|ctrl| ctrl.engine.as_ref().map(|engine| engine.device_id as jint))
+        .unwrap_or(-1)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPositionSeconds(
     _env: JNIEnv,
     _class: JClass,

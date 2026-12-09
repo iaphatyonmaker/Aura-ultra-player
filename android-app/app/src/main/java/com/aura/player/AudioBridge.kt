@@ -91,6 +91,12 @@ object AudioBridge {
     external fun nativeGetSampleRate(): Int
 
     @JvmStatic
+    external fun nativeGetOutputSampleRate(): Int
+
+    @JvmStatic
+    external fun nativeGetOutputDeviceId(): Int
+
+    @JvmStatic
     external fun nativeGetBitDepth(): Int
 
     @JvmStatic

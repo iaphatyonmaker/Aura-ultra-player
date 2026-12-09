@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -16,6 +18,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -1148,6 +1152,53 @@ private object PlaybackStateHolder {
     var sleepTimerFading: Boolean = false
 }
 
+private fun audioOutputDescription(context: Context, trackSampleRate: Int): String {
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    val routedId = if (AudioBridge.isNativeLibraryLoaded()) {
+        AudioBridge.nativeGetOutputDeviceId()
+    } else {
+        -1
+    }
+    val routedDevice = outputs.firstOrNull { it.id == routedId }
+    val fallbackDevice = outputs.firstOrNull {
+        it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+    } ?: outputs.firstOrNull {
+        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+            it.type == AudioDeviceInfo.TYPE_BLE_BROADCAST
+    } ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+    val device = routedDevice ?: fallbackDevice
+    val outputName = when (device?.type) {
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "DAC USB"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        AudioDeviceInfo.TYPE_BLE_BROADCAST -> "Bluetooth"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Auriculares"
+        else -> "Altavoz"
+    }
+    val outputRate = if (AudioBridge.isNativeLibraryLoaded()) {
+        AudioBridge.nativeGetOutputSampleRate()
+    } else {
+        0
+    }
+    val sampleRate = outputRate.takeIf { it > 0 }
+        ?: audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+        ?: trackSampleRate
+    val rateLabel = sampleRate.takeIf { it > 0 }
+        ?.let { String.format(Locale.US, "%.1f kHz", it / 1000.0) }
+        ?: "frecuencia desconocida"
+    return "$outputName · $rateLabel"
+}
+
 private fun applyPlaybackOutputGain(scale: Float = 1.0f) {
     val gain = PlaybackStateHolder.dspGain *
         PlaybackStateHolder.focusDuckMultiplier *
@@ -1340,6 +1391,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var elapsedSeconds by remember { mutableDoubleStateOf(0.0) }
     var durationSeconds by remember { mutableDoubleStateOf(0.0) }
     var sampleRateHz by remember { mutableIntStateOf(0) }
+    var audioOutputInfo by remember { mutableStateOf(audioOutputDescription(context, 0)) }
     var bitDepth by remember { mutableIntStateOf(0) }
     var realFormat by remember { mutableStateOf("") }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
@@ -1393,6 +1445,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             } else {
                 -1
             }
+            audioOutputInfo = audioOutputDescription(context, sampleRateHz)
             delay(250L)
         }
     }
@@ -2335,6 +2388,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         albumName = currentTrack?.album.orEmpty(),
                         artwork = currentArtwork,
                         audioSpecBadge = audioSpecBadge,
+                        audioOutputInfo = audioOutputInfo,
                         spectrumLevels = spectrumLevels,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
@@ -2735,6 +2789,7 @@ private fun ExpandedNowPlayingScreen(
     albumName: String,
     artwork: ImageBitmap?,
     audioSpecBadge: String,
+    audioOutputInfo: String,
     spectrumLevels: List<Float>,
     isPlaying: Boolean,
     isShuffle: Boolean,
@@ -2923,6 +2978,14 @@ private fun ExpandedNowPlayingScreen(
                     fontSize = 12.sp
                 )
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = audioOutputInfo,
+                color = TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         Row(
@@ -6021,6 +6084,22 @@ class AuraPlaybackService : Service() {
     private var cachedBlurUri: String? = null
     private var cachedBlur: Bitmap? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isCurrentlyPlaying()) {
+                handlePauseCommand()
+            }
+        }
+    }
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            refreshNotification()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            refreshNotification()
+        }
+    }
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         handleAudioFocusChange(change)
     }
@@ -6048,6 +6127,13 @@ class AuraPlaybackService : Service() {
             AudioBridge.nativeSetCrossfadeSeconds(loadCrossfadeSeconds(applicationContext).toDouble())
             AudioBridge.nativeSetReplayGainMode(loadReplayGainMode(applicationContext))
         }
+        ContextCompat.registerReceiver(
+            this,
+            becomingNoisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
         createChannel()
         audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
@@ -6152,6 +6238,8 @@ class AuraPlaybackService : Service() {
         handler.removeCallbacks(pollRunnable)
         headsetTapRunnable?.let(handler::removeCallbacks)
         focusRampRunnable?.let(handler::removeCallbacks)
+        unregisterReceiver(becomingNoisyReceiver)
+        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         audioFocusRequest = null
         hasAudioFocus = false
@@ -6278,6 +6366,7 @@ class AuraPlaybackService : Service() {
         Thread {
             try {
                 val assets = currentNotificationInfo()
+                refreshCompactWidget(assets, isCurrentlyPlaying())
                 notificationManager.notify(
                     NOTIF_ID,
                     buildNotification(
@@ -6562,6 +6651,13 @@ class AuraPlaybackService : Service() {
         return NotifAssets(title, artist, rounded, blurred)
     }
 
+    private fun refreshCompactWidget(assets: NotifAssets, playing: Boolean) {
+        AuraCompactPlayerWidgetProvider.refresh(
+            this,
+            compactPlayerWidgetViews(this, assets.title, assets.artist, assets.artwork, playing)
+        )
+    }
+
     private fun blurredDarkBitmap(src: Bitmap): Bitmap = try {
         val tiny = Bitmap.createScaledBitmap(src, 16, 16, true)
         val up = Bitmap.createScaledBitmap(tiny, 224, 224, true)
@@ -6662,11 +6758,12 @@ class AuraPlaybackService : Service() {
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
         updateSessionState(playing, pos, dur)
+        val assets = currentNotificationInfo()
+        refreshCompactWidget(assets, playing)
         val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
         val key = "${uri ?: "-"}|$playing"
         if (key == lastNotifKey) return
         lastNotifKey = key
-        val assets = currentNotificationInfo()
         val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
         val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
         session.setMetadata(
@@ -6853,8 +6950,8 @@ class AuraPlaybackService : Service() {
 
         private const val CHANNEL_ID = "aura_playback"
         private const val NOTIF_ID = 1001
-        private const val ACTION_TOGGLE = "com.aura.ultraplayer.action.TOGGLE"
-        private const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
+        const val ACTION_TOGGLE = "com.aura.ultraplayer.action.TOGGLE"
+        const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
         private const val ACTION_PREVIOUS = "com.aura.ultraplayer.action.PREVIOUS"
         private const val ACTION_SEEK = "com.aura.ultraplayer.action.SEEK"
         private const val ACTION_REFRESH = "com.aura.ultraplayer.action.REFRESH"
