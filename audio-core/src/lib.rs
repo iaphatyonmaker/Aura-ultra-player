@@ -11,7 +11,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jdouble, jfloatArray, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::decoder::{inspect_file, SymphoniaRingPlayer};
+use crate::decoder::{extract_lyrics, inspect_file, SymphoniaRingPlayer};
 use crate::output::{OboeEngine, PlaybackState, PreloadedPlayer, SPECTRUM_BAND_COUNT};
 
 struct AudioEngineController {
@@ -361,6 +361,32 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInspectFile<'
         Err(error) => {
             log::error!("Aura scanner: no se pudo leer la ruta del archivo: {error}");
             "UNKNOWN\t0\t0\tfalse\tfalse\tfalse".to_string()
+        }
+    };
+    env.new_string(response).expect("new_string").into()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeExtractLyrics<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> JString<'local> {
+    let response = match env.get_string(&path) {
+        Ok(path) => {
+            let path: String = path.into();
+            match extract_lyrics(&path) {
+                Ok(Some(lyrics)) => lyrics,
+                Ok(None) => String::new(),
+                Err(error) => {
+                    log::warn!("Aura lyrics: no se pudieron leer metadatos: {error}");
+                    String::new()
+                }
+            }
+        }
+        Err(error) => {
+            log::warn!("Aura lyrics: no se pudo leer la ruta del archivo: {error}");
+            String::new()
         }
     };
     env.new_string(response).expect("new_string").into()

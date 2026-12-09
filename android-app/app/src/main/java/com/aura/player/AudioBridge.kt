@@ -51,6 +51,9 @@ object AudioBridge {
     external fun nativeInspectFile(path: String): String
 
     @JvmStatic
+    external fun nativeExtractLyrics(path: String): String
+
+    @JvmStatic
     external fun nativePlay()
 
     @JvmStatic

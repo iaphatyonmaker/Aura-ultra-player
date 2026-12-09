@@ -15,13 +15,68 @@ use symphonia::core::conv::FromSample;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, StandardTagKey, Tag, Value};
 use symphonia::core::probe::Hint;
 use symphonia::core::sample::Sample;
 use symphonia::core::units::Time;
 use symphonia::default::{get_codecs, get_probe};
 
 const NO_SEEK_SENTINEL: u64 = u64::MAX;
+
+fn find_lyrics_tag(tags: &[Tag]) -> Option<String> {
+    tags.iter().find_map(|tag| {
+        let key = tag.key.to_ascii_lowercase();
+        if tag.std_key.as_ref() != Some(&StandardTagKey::Lyrics)
+            && !matches!(
+                key.as_str(),
+                "lyrics" | "unsyncedlyrics" | "uslt" | "sylt" | "©lyr" | "lyr"
+            )
+        {
+            return None;
+        }
+        match &tag.value {
+            Value::String(value) => {
+                let value = value.trim();
+                (!value.is_empty()).then(|| value.to_string())
+            }
+            _ => None,
+        }
+    })
+}
+
+pub fn extract_lyrics<P: AsRef<Path>>(path: P) -> Result<Option<String>, String> {
+    let path_ref = path.as_ref();
+    let file = File::open(path_ref).map_err(|error| format!("Error abriendo archivo: {error}"))?;
+    let mut hint = Hint::new();
+    if let Some(ext) = path_ref.extension().and_then(|ext| ext.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut probed = get_probe()
+        .format(
+            &hint,
+            source,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|error| format!("Error al sondear contenedor: {error}"))?;
+
+    if let Some(metadata) = probed.metadata.get() {
+        if let Some(lyrics) = metadata
+            .current()
+            .and_then(|revision| find_lyrics_tag(revision.tags()))
+        {
+            return Ok(Some(lyrics));
+        }
+    }
+
+    let mut format_reader = probed.format;
+    let metadata = format_reader.metadata();
+    Ok(metadata
+        .current()
+        .and_then(|revision| find_lyrics_tag(revision.tags())))
+}
 
 #[derive(Debug, Clone)]
 pub struct TrackInfo {

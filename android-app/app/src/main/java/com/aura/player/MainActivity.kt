@@ -202,6 +202,13 @@ private data class AudioInspection(
     val unavailable: Boolean = false
 )
 
+private data class LyricCue(val timeMs: Long, val text: String)
+
+private data class LyricsDocument(
+    val cues: List<LyricCue>,
+    val unsyncedText: String? = null
+)
+
 private data class LibraryTrack(
     val uri: Uri,
     val folderUri: Uri,
@@ -214,6 +221,7 @@ private data class LibraryTrack(
     val genre: String,
     val year: String,
     val artwork: ImageBitmap?,
+    val lyricsUri: Uri? = null,
     val fileSize: Long = 0L,
     val lastModified: Long = 0L,
     val codecName: String = "",
@@ -223,6 +231,85 @@ private data class LibraryTrack(
     val suspiciousHiRes: Boolean = false,
     val inspectionUnavailable: Boolean = false
 )
+
+private fun parseLyrics(text: String): LyricsDocument? {
+    val timestampPattern = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
+    val offsetMs = Regex("""\[offset:([+-]?\d+)]""", RegexOption.IGNORE_CASE)
+        .find(text)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toLongOrNull()
+        ?: 0L
+    val cues = text.lineSequence().flatMap { line ->
+        val timestamps = timestampPattern.findAll(line).toList()
+        if (timestamps.isEmpty()) return@flatMap emptySequence()
+        val lyricText = line.substring(timestamps.last().range.last + 1).trim()
+        if (lyricText.isEmpty()) return@flatMap emptySequence()
+        timestamps.asSequence().mapNotNull { match ->
+            val minutes = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
+            val seconds = match.groupValues[2].toLongOrNull() ?: return@mapNotNull null
+            if (seconds >= 60) return@mapNotNull null
+            val fraction = match.groupValues[3]
+            val fractionMs = when (fraction.length) {
+                1 -> fraction.toLongOrNull()?.times(100L)
+                2 -> fraction.toLongOrNull()?.times(10L)
+                3 -> fraction.toLongOrNull()
+                else -> 0L
+            } ?: 0L
+            LyricCue(
+                timeMs = (minutes * 60_000L + seconds * 1_000L + fractionMs + offsetMs)
+                    .coerceAtLeast(0L),
+                text = lyricText
+            )
+        }
+    }.sortedBy { it.timeMs }.toList()
+    if (cues.isNotEmpty()) return LyricsDocument(cues)
+    val plainText = text.trim().takeIf { it.isNotEmpty() } ?: return null
+    return LyricsDocument(emptyList(), plainText)
+}
+
+private fun activeLyricIndex(lyrics: LyricsDocument?, timeMs: Long): Int {
+    val cues = lyrics?.cues ?: return -1
+    var low = 0
+    var high = cues.lastIndex
+    var active = -1
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        if (cues[mid].timeMs <= timeMs) {
+            active = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return active
+}
+
+private suspend fun loadLyrics(context: Context, track: LibraryTrack): LyricsDocument? =
+    withContext(Dispatchers.IO) {
+        val sidecar = track.lyricsUri?.let { uri ->
+            try {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                    it.readText().take(512 * 1024)
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("AuraLyrics", "No se pudo leer el archivo LRC", error)
+                null
+            }
+        }
+        parseLyrics(sidecar.orEmpty())?.let { return@withContext it }
+        if (!AudioBridge.isNativeLibraryLoaded()) return@withContext null
+        val tempFile = prepareAudioFileForRust(context, track.uri, track.fileName)
+            ?: return@withContext null
+        try {
+            parseLyrics(AudioBridge.nativeExtractLyrics(tempFile.absolutePath))
+        } catch (error: Exception) {
+            android.util.Log.w("AuraLyrics", "No se pudieron leer letras de los metadatos", error)
+            null
+        } finally {
+            tempFile.delete()
+        }
+    }
 
 private data class CategoryGroup(
     val name: String,
@@ -350,6 +437,7 @@ private object BackgroundLibraryManager {
             val obj = JSONObject().apply {
                 put("uri", t.uri.toString())
                 put("folderUri", t.folderUri.toString())
+                put("lyricsUri", t.lyricsUri?.toString())
                 put("folderName", t.folderName)
                 put("isExternalStorage", t.isExternalStorage)
                 put("fileName", t.fileName)
@@ -387,6 +475,7 @@ private object BackgroundLibraryManager {
                     LibraryTrack(
                         uri = uri,
                         folderUri = folderUri,
+                        lyricsUri = obj.optString("lyricsUri").takeIf { it.isNotBlank() }?.let(Uri::parse),
                         folderName = obj.optString("folderName", "Carpeta"),
                         isExternalStorage = obj.optBoolean("isExternalStorage", false),
                         fileName = obj.optString("fileName", "Audio"),
@@ -598,7 +687,11 @@ private fun recordServiceError(context: Context, throwable: Throwable) {
 
 private fun savePlaybackState(context: Context) {
     try {
-        if (PlaybackStateHolder.queueUris.isEmpty() || PlaybackStateHolder.index !in PlaybackStateHolder.queueUris.indices) return
+        val preferences = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        if (PlaybackStateHolder.queueUris.isEmpty() || PlaybackStateHolder.index !in PlaybackStateHolder.queueUris.indices) {
+            preferences.edit().remove("last_playback_v1").apply()
+            return
+        }
         val obj = JSONObject().apply {
             put("queue", JSONArray(PlaybackStateHolder.queueUris))
             put("index", PlaybackStateHolder.index)
@@ -606,8 +699,7 @@ private fun savePlaybackState(context: Context) {
             put("duration", PlaybackStateHolder.duration)
             put("wasPlaying", PlaybackStateHolder.wasPlaying)
         }
-        context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
-            .edit()
+        preferences.edit()
             .putString("last_playback_v1", obj.toString())
             .apply()
     } catch (_: Exception) {
@@ -709,6 +801,57 @@ private object PlaybackStateHolder {
 
     @Volatile
     var handledTrackGeneration: Long = 0L
+
+    @Volatile
+    var dspGain: Float = 1.0f
+
+    @Volatile
+    var sleepTimerDeadlineMs: Long = 0L
+
+    @Volatile
+    var sleepTimerEndOfTrack: Boolean = false
+
+    @Volatile
+    var sleepTimerTrackGeneration: Long = 0L
+
+    @Volatile
+    var sleepTimerFading: Boolean = false
+}
+
+private fun beginSleepTimerFade(context: Context) {
+    synchronized(PlaybackStateHolder) {
+        if (PlaybackStateHolder.sleepTimerFading) return
+        PlaybackStateHolder.sleepTimerFading = true
+        PlaybackStateHolder.sleepTimerDeadlineMs = 0L
+        PlaybackStateHolder.sleepTimerEndOfTrack = false
+        PlaybackStateHolder.sleepTimerTrackGeneration = 0L
+    }
+
+    val handler = Handler(Looper.getMainLooper())
+    val startGain = PlaybackStateHolder.dspGain
+    val steps = 36
+    var step = 0
+    val fade = object : Runnable {
+        override fun run() {
+            step += 1
+            AudioBridge.nativeSetGain(
+                (startGain * (1f - step.toFloat() / steps).coerceAtLeast(0f)).toDouble()
+            )
+            if (step < steps) {
+                handler.postDelayed(this, 50L)
+                return
+            }
+
+            AudioBridge.nativePause()
+            AudioBridge.nativeSetGain(PlaybackStateHolder.dspGain.toDouble())
+            PlaybackStateHolder.wasPlaying = false
+            PlaybackCommandBus.onPause?.invoke()
+            AuraPlaybackService.refreshFromState(context)
+            savePlaybackState(context.applicationContext)
+            PlaybackStateHolder.sleepTimerFading = false
+        }
+    }
+    handler.post(fade)
 }
 
 private fun consumeNativeTrackChange(generation: Long, queueIndex: Int): Int? =
@@ -820,6 +963,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var realFormat by remember { mutableStateOf("") }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
+    var sleepTimerDeadlineMs by remember { mutableLongStateOf(PlaybackStateHolder.sleepTimerDeadlineMs) }
+    var sleepTimerEndOfTrack by remember { mutableStateOf(PlaybackStateHolder.sleepTimerEndOfTrack) }
+    var lyricsDocument by remember { mutableStateOf<LyricsDocument?>(null) }
+    var timerClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var spectrumLevels by remember { mutableStateOf(List(24) { 0f }) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
     var customEqPresets by remember { mutableStateOf(loadCustomEqPresets(context)) }
@@ -847,6 +994,20 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
     val libraryListState = rememberLazyListState()
     val categoryListState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            sleepTimerDeadlineMs = PlaybackStateHolder.sleepTimerDeadlineMs
+            sleepTimerEndOfTrack = PlaybackStateHolder.sleepTimerEndOfTrack
+            timerClockMs = System.currentTimeMillis()
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(currentTrack?.uri, currentTrack?.lyricsUri) {
+        val track = currentTrack
+        lyricsDocument = track?.let { loadLyrics(context, it) }
+    }
 
     fun refreshAllowedFoldersAndScan(folders: List<Uri>, externalAllowed: Boolean, forceRescan: Boolean = true) {
         refreshPersistedReadUris()
@@ -901,6 +1062,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackStateHolder.duration = saved.duration
         PlaybackStateHolder.repeatMode = repeatMode
         PlaybackStateHolder.shuffle = isShuffle
+        PlaybackStateHolder.dspGain = dspGain
         val engineLoaded = withContext(Dispatchers.IO) {
             val loaded = loadTrackInRust(context, track.uri)
             if (loaded) {
@@ -932,7 +1094,21 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     fun updateDspGain(newGain: Float) {
         val clamped = newGain.coerceIn(0f, 1.5f)
         dspGain = clamped
+        PlaybackStateHolder.dspGain = clamped
         AudioBridge.nativeSetGain(clamped.toDouble())
+    }
+
+    fun setSleepTimer(minutes: Int?, atTrackEnd: Boolean = false) {
+        if (PlaybackStateHolder.sleepTimerFading) return
+        PlaybackStateHolder.sleepTimerDeadlineMs =
+            minutes?.let { System.currentTimeMillis() + it * 60_000L } ?: 0L
+        PlaybackStateHolder.sleepTimerEndOfTrack = atTrackEnd
+        PlaybackStateHolder.sleepTimerTrackGeneration =
+            if (atTrackEnd) AudioBridge.nativeGetTrackGeneration() else 0L
+        sleepTimerDeadlineMs = PlaybackStateHolder.sleepTimerDeadlineMs
+        sleepTimerEndOfTrack = atTrackEnd
+        timerClockMs = System.currentTimeMillis()
+        AuraPlaybackService.refreshFromState(context)
     }
 
     fun updateEqBand(bandIndex: Int, gainDb: Float) {
@@ -1137,6 +1313,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackStateHolder.index = idx
         PlaybackStateHolder.repeatMode = repeatMode
         PlaybackStateHolder.shuffle = isShuffle
+        PlaybackStateHolder.dspGain = dspGain
         progress = 0f
         elapsedSeconds = 0.0
 
@@ -1256,6 +1433,13 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             delay(150L)
             if (isUserScrubbing) continue
             val generation = AudioBridge.nativeGetTrackGeneration()
+            val sleepAtTrackEnd = PlaybackStateHolder.sleepTimerEndOfTrack &&
+                generation > PlaybackStateHolder.sleepTimerTrackGeneration
+            val sleepByDeadline = PlaybackStateHolder.sleepTimerDeadlineMs > 0L &&
+                System.currentTimeMillis() >= PlaybackStateHolder.sleepTimerDeadlineMs
+            if (sleepAtTrackEnd || sleepByDeadline) {
+                beginSleepTimerFade(context)
+            }
             val changedIndex = consumeNativeTrackChange(
                 generation,
                 AudioBridge.nativeGetCurrentQueueIndex()
@@ -1276,6 +1460,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 finishedTrackHandled = false
             } else if (!finishedTrackHandled) {
                 finishedTrackHandled = true
+                if (PlaybackStateHolder.sleepTimerEndOfTrack || PlaybackStateHolder.sleepTimerFading) {
+                    beginSleepTimerFade(context)
+                    continue
+                }
                 val decodeError = AudioBridge.nativeGetLastError()
                 if (decodeError.isNotBlank()) {
                     android.widget.Toast.makeText(
@@ -1339,6 +1527,63 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         } else {
             val prevIndex = if (currentIndex > 0) currentIndex - 1 else queue.lastIndex
             playFromQueue(queue, prevIndex)
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return
+        val updated = queue.toMutableList().apply {
+            add(toIndex, removeAt(fromIndex))
+        }
+        val updatedCurrentIndex = when {
+            currentIndex == fromIndex -> toIndex
+            fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
+            fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
+            else -> currentIndex
+        }
+        queue = updated
+        currentIndex = updatedCurrentIndex
+        PlaybackStateHolder.queueUris = updated.map { it.uri.toString() }
+        PlaybackStateHolder.index = updatedCurrentIndex
+        AudioBridge.nativeSetCurrentQueueIndex(updatedCurrentIndex)
+        invalidatePreloadedTrack()
+        preloadNextTrackAsync(context.applicationContext, updated, updatedCurrentIndex, repeatMode, isShuffle)
+        savePlaybackState(context)
+        AuraPlaybackService.refreshFromState(context)
+    }
+
+    fun removeQueueItem(removeIndex: Int) {
+        if (removeIndex !in queue.indices) return
+        val removedCurrent = removeIndex == currentIndex
+        val updated = queue.toMutableList().apply { removeAt(removeIndex) }
+        if (updated.isEmpty()) {
+            queue = emptyList()
+            currentIndex = 0
+            PlaybackStateHolder.queueUris = emptyList()
+            PlaybackStateHolder.index = -1
+            AudioBridge.nativeSetCurrentQueueIndex(-1)
+            invalidatePreloadedTrack()
+            setPlaybackPlaying(false)
+            savePlaybackState(context)
+            return
+        }
+        val nextCurrentIndex = when {
+            removedCurrent -> removeIndex.coerceAtMost(updated.lastIndex)
+            removeIndex < currentIndex -> currentIndex - 1
+            else -> currentIndex
+        }
+        if (removedCurrent) {
+            playFromQueue(updated, nextCurrentIndex)
+        } else {
+            queue = updated
+            currentIndex = nextCurrentIndex
+            PlaybackStateHolder.queueUris = updated.map { it.uri.toString() }
+            PlaybackStateHolder.index = nextCurrentIndex
+            AudioBridge.nativeSetCurrentQueueIndex(nextCurrentIndex)
+            invalidatePreloadedTrack()
+            preloadNextTrackAsync(context.applicationContext, updated, nextCurrentIndex, repeatMode, isShuffle)
+            savePlaybackState(context)
+            AuraPlaybackService.refreshFromState(context)
         }
     }
 
@@ -1538,6 +1783,17 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
                         durationSeconds = durationSeconds,
+                        lyrics = lyricsDocument,
+                        currentLyricTimeMs = (elapsedSeconds * 1_000.0).toLong(),
+                        queue = queue,
+                        currentQueueIndex = currentIndex,
+                        sleepTimerDeadlineMs = sleepTimerDeadlineMs,
+                        sleepTimerEndOfTrack = sleepTimerEndOfTrack,
+                        timerClockMs = timerClockMs,
+                        onQueueSelect = { playFromQueue(queue, it) },
+                        onQueueMove = { from, to -> moveQueueItem(from, to) },
+                        onQueueRemove = { removeQueueItem(it) },
+                        onSetSleepTimer = { minutes, endOfTrack -> setSleepTimer(minutes, endOfTrack) },
                         onScrubbingChange = { scrubbing -> isUserScrubbing = scrubbing },
                         onProgressChange = { newProg ->
                             progress = newProg
@@ -1894,6 +2150,17 @@ private fun ExpandedNowPlayingScreen(
     progress: Float,
     elapsedSeconds: Double,
     durationSeconds: Double,
+    lyrics: LyricsDocument?,
+    currentLyricTimeMs: Long,
+    queue: List<LibraryTrack>,
+    currentQueueIndex: Int,
+    sleepTimerDeadlineMs: Long,
+    sleepTimerEndOfTrack: Boolean,
+    timerClockMs: Long,
+    onQueueSelect: (Int) -> Unit,
+    onQueueMove: (Int, Int) -> Unit,
+    onQueueRemove: (Int) -> Unit,
+    onSetSleepTimer: (Int?, Boolean) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     onProgressChange: (Float) -> Unit,
     onSeekCommit: (Float) -> Unit,
@@ -1905,6 +2172,12 @@ private fun ExpandedNowPlayingScreen(
     onCollapse: () -> Unit
 ) {
     var dragY by remember { mutableFloatStateOf(0f) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
+    val activeCueIndex = activeLyricIndex(lyrics, currentLyricTimeMs)
+    val activeLyric = lyrics?.cues?.getOrNull(activeCueIndex)?.text
+        ?: lyrics?.unsyncedText?.lineSequence()?.firstOrNull()
 
     Box(modifier = Modifier.fillMaxSize()) {
         BlurredCoverBackdrop(artwork = artwork)
@@ -1948,7 +2221,32 @@ private fun ExpandedNowPlayingScreen(
                 modifier = Modifier.weight(1f),
                 textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.width(44.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CleanTouchBox(size = 36.dp, onClick = { showQueue = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.QueueMusic,
+                        contentDescription = "Cola de reproducción",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                CleanTouchBox(size = 36.dp, onClick = { showSleepTimer = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Timer,
+                        contentDescription = "Temporizador",
+                        tint = if (sleepTimerDeadlineMs > timerClockMs || sleepTimerEndOfTrack) TextPrimary else TextSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                CleanTouchBox(size = 36.dp, onClick = { showLyrics = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.MusicNote,
+                        contentDescription = "Letras",
+                        tint = if (lyrics != null) TextPrimary else TextSecondary.copy(alpha = 0.55f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
 
         SmokedArtworkCard(
@@ -1984,6 +2282,17 @@ private fun ExpandedNowPlayingScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (!activeLyric.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = activeLyric,
+                    color = GoldAccent,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2067,8 +2376,227 @@ private fun ExpandedNowPlayingScreen(
                 )
             }
         }
+            if (showQueue) {
+                QueueDialog(
+                    queue = queue,
+                    currentIndex = currentQueueIndex,
+                    onDismiss = { showQueue = false },
+                    onSelect = {
+                        onQueueSelect(it)
+                        showQueue = false
+                    },
+                    onMove = onQueueMove,
+                    onRemove = onQueueRemove
+                )
+            }
+            if (showSleepTimer) {
+                SleepTimerDialog(
+                    deadlineMs = sleepTimerDeadlineMs,
+                    endOfTrack = sleepTimerEndOfTrack,
+                    nowMs = timerClockMs,
+                    onDismiss = { showSleepTimer = false },
+                    onSetTimer = onSetSleepTimer
+                )
+            }
+            if (showLyrics) {
+                LyricsDialog(
+                    lyrics = lyrics,
+                    activeIndex = activeCueIndex,
+                    onDismiss = { showLyrics = false }
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun QueueDialog(
+    queue: List<LibraryTrack>,
+    currentIndex: Int,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRemove: (Int) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Cola de reproducción") },
+        text = {
+            if (queue.isEmpty()) {
+                Text("La cola está vacía.", color = TextSecondary)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 440.dp)
+                ) {
+                    itemsIndexed(queue, key = { index, track -> "${track.uri}-$index" }) { index, track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(index) }
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    color = if (index == currentIndex) GoldAccent else TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = track.artist.ifBlank { track.album },
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onMove(index, index - 1) },
+                                enabled = index > 0,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Outlined.KeyboardArrowUp, "Mover arriba")
+                            }
+                            IconButton(
+                                onClick = { onMove(index, index + 1) },
+                                enabled = index < queue.lastIndex,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Outlined.KeyboardArrowDown, "Mover abajo")
+                            }
+                            IconButton(
+                                onClick = { onRemove(index) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Outlined.Close, "Quitar de la cola")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
+}
+
+@Composable
+private fun SleepTimerDialog(
+    deadlineMs: Long,
+    endOfTrack: Boolean,
+    nowMs: Long,
+    onDismiss: () -> Unit,
+    onSetTimer: (Int?, Boolean) -> Unit
+) {
+    val remainingSeconds = ((deadlineMs - nowMs) / 1_000L).coerceAtLeast(0L)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temporizador") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    deadlineMs > nowMs -> Text(
+                        "Se pausará en %02d:%02d.".format(remainingSeconds / 60, remainingSeconds % 60),
+                        color = TextSecondary
+                    )
+                    endOfTrack -> Text("Se pausará al terminar esta pista.", color = TextSecondary)
+                    else -> Text("Elige cuándo pausar la reproducción.", color = TextSecondary)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(15, 30, 60).forEach { minutes ->
+                        OutlinedButton(
+                            onClick = {
+                                onSetTimer(minutes, false)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            Text("$minutes min", maxLines = 1)
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        onSetTimer(null, true)
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Al terminar la pista")
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                if (deadlineMs > nowMs || endOfTrack) {
+                    TextButton(onClick = {
+                        onSetTimer(null, false)
+                        onDismiss()
+                    }) {
+                        Text("Cancelar temporizador")
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("Cerrar") }
+            }
+        }
+    )
+}
+
+@Composable
+private fun LyricsDialog(
+    lyrics: LyricsDocument?,
+    activeIndex: Int,
+    onDismiss: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(activeIndex, lyrics?.cues?.size) {
+        if (activeIndex >= 0) listState.animateScrollToItem(activeIndex)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Letras") },
+        text = {
+            when {
+                lyrics == null -> Text("No se encontraron letras para esta canción.", color = TextSecondary)
+                lyrics.cues.isNotEmpty() -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                ) {
+                    itemsIndexed(lyrics.cues) { index, cue ->
+                        Text(
+                            text = cue.text,
+                            color = if (index == activeIndex) GoldAccent else TextSecondary,
+                            fontWeight = if (index == activeIndex) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 7.dp)
+                        )
+                    }
+                }
+                else -> Text(
+                    text = lyrics.unsyncedText.orEmpty(),
+                    color = TextPrimary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        }
+    )
 }
 
 @Composable
@@ -3980,6 +4508,7 @@ private suspend fun scanAllowedFolders(
         val folderName: String,
         val isExternal: Boolean,
         val fileName: String,
+        val lyricsUri: Uri?,
         val fileSize: Long,
         val lastModified: Long
     )
@@ -3987,11 +4516,30 @@ private suspend fun scanAllowedFolders(
     val found = mutableListOf<FoundFile>()
     val seenUris = mutableSetOf<String>()
 
-    fun walkDocument(doc: DocumentFile, folderUri: Uri, folderName: String, isExternal: Boolean) {
+    fun walkDocument(
+        doc: DocumentFile,
+        folderUri: Uri,
+        folderName: String,
+        isExternal: Boolean,
+        siblingLyrics: Map<String, Uri> = emptyMap()
+    ) {
         if (!doc.exists() || !doc.canRead()) return
         if (doc.isDirectory) {
-            for (child in doc.listFiles()) {
-                walkDocument(child, folderUri, folderName, isExternal)
+            val children = doc.listFiles()
+            val lyricsByTrack = mutableMapOf<String, Uri>()
+            children.filter { it.isFile && it.name?.endsWith(".lrc", true) == true }
+                .sortedBy { it.name?.lowercase(Locale.ROOT) }
+                .forEach { lyricFile ->
+                    val lyricName = lyricFile.name ?: return@forEach
+                    val audioName = lyricName.dropLast(4)
+                    lyricsByTrack.putIfAbsent(
+                        audioName.substringBeforeLast('.', audioName).lowercase(Locale.ROOT),
+                        lyricFile.uri
+                    )
+                    lyricsByTrack.putIfAbsent(audioName.lowercase(Locale.ROOT), lyricFile.uri)
+            }
+            for (child in children) {
+                walkDocument(child, folderUri, folderName, isExternal, lyricsByTrack)
             }
         } else if (doc.isFile) {
             val fileName = doc.name ?: return
@@ -4000,6 +4548,7 @@ private suspend fun scanAllowedFolders(
             if (ext in AudioExtensions || mime.startsWith("audio/")) {
                 val uriStr = doc.uri.toString()
                 if (seenUris.add(uriStr)) {
+                    val trackBaseName = fileName.substringBeforeLast('.', fileName).lowercase(Locale.ROOT)
                     found.add(
                         FoundFile(
                             doc.uri,
@@ -4007,6 +4556,7 @@ private suspend fun scanAllowedFolders(
                             folderName,
                             isExternal,
                             fileName,
+                            siblingLyrics[trackBaseName],
                             doc.length(),
                             doc.lastModified()
                         )
@@ -4046,6 +4596,7 @@ private suspend fun scanAllowedFolders(
                     ) {
                         return@withPermit cached.copy(
                             folderUri = f.folderUri,
+                            lyricsUri = f.lyricsUri,
                             folderName = f.folderName,
                             isExternalStorage = f.isExternal
                         )
@@ -4056,6 +4607,7 @@ private suspend fun scanAllowedFolders(
                     LibraryTrack(
                         uri = f.uri,
                         folderUri = f.folderUri,
+                        lyricsUri = f.lyricsUri,
                         folderName = f.folderName,
                         isExternalStorage = f.isExternal,
                         fileName = f.fileName,
@@ -4346,6 +4898,14 @@ private fun preloadNextTrackAsync(
     Thread {
         preloadNextTrack(context, tracks, currentIndex, repeatMode, shuffle, requestGeneration)
     }.start()
+}
+
+private fun invalidatePreloadedTrack() {
+    if (!AudioBridge.isNativeLibraryLoaded()) return
+    synchronized(preloadOperationLock) {
+        preloadRequestGeneration.incrementAndGet()
+        AudioBridge.nativeClearPreloaded()
+    }
 }
 
 private fun preloadNextFromPlaybackState(
@@ -4724,6 +5284,14 @@ class AuraPlaybackService : Service() {
     private fun pollPlayback() {
         val playing = isCurrentlyPlaying()
         val generation = AudioBridge.nativeGetTrackGeneration()
+        val timerExpired = PlaybackStateHolder.sleepTimerDeadlineMs > 0L &&
+            System.currentTimeMillis() >= PlaybackStateHolder.sleepTimerDeadlineMs
+        val endOfTrackReached = PlaybackStateHolder.sleepTimerEndOfTrack &&
+            (generation > PlaybackStateHolder.sleepTimerTrackGeneration ||
+                (playing && AudioBridge.nativeIsTrackFinished()))
+        if (timerExpired || endOfTrackReached) {
+            beginSleepTimerFade(applicationContext)
+        }
         val changedIndex = consumeNativeTrackChange(
             generation,
             AudioBridge.nativeGetCurrentQueueIndex()
@@ -4747,7 +5315,12 @@ class AuraPlaybackService : Service() {
         val dur = nativeDurationSeconds()
         PlaybackStateHolder.elapsed = pos
         PlaybackStateHolder.duration = dur
-        if (playing && AudioBridge.nativeIsTrackFinished() && PlaybackCommandBus.onNext == null) {
+        if (
+            playing &&
+            AudioBridge.nativeIsTrackFinished() &&
+            !PlaybackStateHolder.sleepTimerFading &&
+            PlaybackCommandBus.onNext == null
+        ) {
             val decodeError = AudioBridge.nativeGetLastError()
             if (decodeError.isNotBlank()) {
                 PlaybackStateHolder.wasPlaying = false
