@@ -33,7 +33,7 @@ object AudioBridge {
     external fun nativeLoadFile(path: String): Boolean
 
     @JvmStatic
-    external fun nativePreloadNext(path: String, queueIndex: Int): Boolean
+    external fun nativePreloadNext(path: String, queueIndex: Int, crossfadeAllowed: Boolean): Boolean
 
     @JvmStatic
     external fun nativeClearPreloaded()
@@ -46,6 +46,9 @@ object AudioBridge {
 
     @JvmStatic
     external fun nativeGetCurrentQueueIndex(): Int
+
+    @JvmStatic
+    external fun nativeGetPreloadedQueueIndex(): Int
 
     @JvmStatic
     external fun nativeInspectFile(path: String): String
@@ -88,6 +91,9 @@ object AudioBridge {
 
     @JvmStatic
     external fun nativeSetStereoBalance(balance: Double)
+
+    @JvmStatic
+    external fun nativeSetCrossfadeSeconds(seconds: Double)
 
     @JvmStatic
     external fun nativeSetEqBand(band: Int, gainDb: Double)

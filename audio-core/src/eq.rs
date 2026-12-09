@@ -4,8 +4,10 @@ use std::sync::{
     Arc,
 };
 
-pub const EQ_BAND_COUNT: usize = 5;
-pub const EQ_FREQUENCIES_HZ: [f64; EQ_BAND_COUNT] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+pub const EQ_BAND_COUNT: usize = 10;
+pub const EQ_FREQUENCIES_HZ: [f64; EQ_BAND_COUNT] = [
+    31.25, 62.5, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0,
+];
 
 #[derive(Clone, Copy, Debug)]
 struct BiquadCoeffs {
@@ -84,7 +86,7 @@ fn compute_peaking_coeffs(sample_rate: f64, freq_hz: f64, q: f64, gain_db: f64) 
     }
 }
 
-/// Parámetros compartidos de 5 bandas (ganancia en dB almacenada como bits de f64).
+/// Parámetros compartidos de 10 bandas (ganancia en dB almacenada como bits de f64).
 pub struct SharedEqParams {
     gains_db_bits: [AtomicU64; EQ_BAND_COUNT],
     sample_rate_bits: AtomicU64,
@@ -126,7 +128,7 @@ impl SharedEqParams {
 }
 
 /// Procesador biquad estéreo en f64 usado dentro del hilo de salida de audio.
-pub struct BiquadEq5Processor {
+pub struct BiquadEq10Processor {
     params: Arc<SharedEqParams>,
     states: [BiquadState; EQ_BAND_COUNT],
     cached_gains_db: [f64; EQ_BAND_COUNT],
@@ -134,7 +136,7 @@ pub struct BiquadEq5Processor {
     coeffs: [BiquadCoeffs; EQ_BAND_COUNT],
 }
 
-impl BiquadEq5Processor {
+impl BiquadEq10Processor {
     pub fn new(params: Arc<SharedEqParams>, sample_rate: u32) -> Self {
         let mut proc = Self {
             params,
@@ -147,6 +149,10 @@ impl BiquadEq5Processor {
         proc
     }
 
+    pub fn reset_states(&mut self) {
+        self.states.fill(BiquadState::default());
+    }
+
     fn refresh_coeffs_if_needed(&mut self) {
         let sr = f64::from_bits(self.params.sample_rate_bits.load(Ordering::Relaxed)).max(8_000.0);
         let sr_changed = (sr - self.cached_sr).abs() > 0.5;
@@ -154,12 +160,11 @@ impl BiquadEq5Processor {
             self.cached_sr = sr;
         }
 
-        let q_values = [1.0, 1.2, 1.4, 1.4, 1.1];
         for i in 0..EQ_BAND_COUNT {
             let g = self.params.get_band_gain_db(i);
             if sr_changed || (g - self.cached_gains_db[i]).abs() > 1e-6 || self.cached_gains_db[i].is_nan() {
                 self.cached_gains_db[i] = g;
-                self.coeffs[i] = compute_peaking_coeffs(sr, EQ_FREQUENCIES_HZ[i], q_values[i], g);
+                self.coeffs[i] = compute_peaking_coeffs(sr, EQ_FREQUENCIES_HZ[i], 1.0, g);
             }
         }
     }
@@ -173,5 +178,26 @@ impl BiquadEq5Processor {
             right = nr;
         }
         (left, right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_band_eq_applies_and_resets_each_band() {
+        let params = SharedEqParams::new(48_000);
+        let mut processor = BiquadEq10Processor::new(Arc::clone(&params), 48_000);
+        let input = (0.25, -0.25);
+        assert_eq!(processor.process_frame(input.0, input.1), input);
+
+        for band in 0..EQ_BAND_COUNT {
+            params.set_band_gain_db(band, 6.0);
+            assert_ne!(processor.process_frame(input.0, input.1), input);
+            params.reset_all();
+            processor = BiquadEq10Processor::new(Arc::clone(&params), 48_000);
+            assert_eq!(processor.process_frame(input.0, input.1), input);
+        }
     }
 }

@@ -165,7 +165,7 @@ private val GoldStaticBrush = Brush.linearGradient(
         Color(0xFFB8860B)
     )
 )
-private val EqBandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+private val EqBandLabels = listOf("31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
 
 private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma")
 private val preloadRequestGeneration = AtomicLong()
@@ -711,10 +711,10 @@ private data class EqPreset(
 )
 
 private val builtInEqPresets = listOf(
-    EqPreset("Plano", listOf(0f, 0f, 0f, 0f, 0f)),
-    EqPreset("Bass Boost", listOf(6f, 4f, 1f, 0f, 0f)),
-    EqPreset("Vocal", listOf(-2f, 1f, 4f, 3f, 0f)),
-    EqPreset("Hi-Res", listOf(1f, 0f, 0f, 1f, 1f))
+    EqPreset("Plano", List(10) { 0f }),
+    EqPreset("Bass Boost", listOf(6f, 5f, 4f, 3f, 1f, 0f, 0f, 0f, 0f, 0f)),
+    EqPreset("Vocal", listOf(-2f, -1f, 0f, 2f, 4f, 4f, 3f, 1f, 0f, 0f)),
+    EqPreset("Hi-Res", listOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 1f, 2f, 2f))
 )
 
 private fun loadUserPlaylists(context: Context): List<UserPlaylist> {
@@ -770,7 +770,7 @@ private fun loadCustomEqPresets(context: Context): List<EqPreset> {
                 val item = array.getJSONObject(index)
                 val name = item.optString("name").trim()
                 val values = item.optJSONArray("gains") ?: continue
-                if (name.isBlank() || values.length() != 5) continue
+                if (name.isBlank() || values.length() !in setOf(5, 10)) continue
                 val gains = buildList {
                     for (band in 0 until values.length()) {
                         val value = values.optDouble(band, Double.NaN)
@@ -778,8 +778,8 @@ private fun loadCustomEqPresets(context: Context): List<EqPreset> {
                         add(value.toFloat().coerceIn(-12f, 12f))
                     }
                 }
-                if (gains.size == 5 && builtInEqPresets.none { it.name.equals(name, true) }) {
-                    add(EqPreset(name, gains, isCustom = true))
+                if (gains.size == values.length() && builtInEqPresets.none { it.name.equals(name, true) }) {
+                    add(EqPreset(name, if (gains.size == 5) expandLegacyEqPreset(gains) else gains, isCustom = true))
                 }
             }
         }.distinctBy { it.name.lowercase(Locale.ROOT) }
@@ -787,6 +787,23 @@ private fun loadCustomEqPresets(context: Context): List<EqPreset> {
         emptyList()
     }
 }
+
+private fun expandLegacyEqPreset(gains: List<Float>): List<Float> =
+    listOf(31.25, 62.5, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0)
+        .map { frequency ->
+            val oldFrequencies = listOf(60.0, 230.0, 910.0, 3_600.0, 14_000.0)
+            val upperIndex = oldFrequencies.indexOfFirst { it >= frequency }
+            if (upperIndex < 0) gains.last()
+            else if (upperIndex == 0) gains[0]
+            else {
+                val lowerIndex = upperIndex - 1
+                val proportion =
+                    (kotlin.math.ln(frequency) - kotlin.math.ln(oldFrequencies[lowerIndex])) /
+                        (kotlin.math.ln(oldFrequencies[upperIndex]) - kotlin.math.ln(oldFrequencies[lowerIndex]))
+                (gains[lowerIndex] + (gains[upperIndex] - gains[lowerIndex]) * proportion.toFloat())
+                    .coerceIn(-12f, 12f)
+            }
+        }
 
 private fun saveCustomEqPresets(context: Context, presets: List<EqPreset>): Boolean {
     val array = JSONArray()
@@ -1027,6 +1044,28 @@ private fun saveStereoBalance(context: Context, balance: Float) {
         .apply()
 }
 
+private fun loadCrossfadeSeconds(context: Context): Float =
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getFloat("crossfade_seconds_v1", 0f)
+        .coerceIn(0f, 10f)
+
+private fun saveCrossfadeSeconds(context: Context, seconds: Float) {
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putFloat("crossfade_seconds_v1", seconds.coerceIn(0f, 10f))
+        .apply()
+}
+
+private fun isContinuousAlbumPair(current: LibraryTrack?, next: LibraryTrack?): Boolean {
+    if (current == null || next == null) return false
+    return current.album.isNotBlank() &&
+        next.album.isNotBlank() &&
+        current.artist.isNotBlank() &&
+        next.artist.isNotBlank() &&
+        current.album.trim().equals(next.album.trim(), ignoreCase = true) &&
+        current.artist.trim().equals(next.artist.trim(), ignoreCase = true)
+}
+
 private fun beginSleepTimerFade(context: Context) {
     synchronized(PlaybackStateHolder) {
         if (PlaybackStateHolder.sleepTimerFading) return
@@ -1171,12 +1210,13 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     var stereoBalance by remember { mutableFloatStateOf(loadStereoBalance(context)) }
+    var crossfadeSeconds by remember { mutableFloatStateOf(loadCrossfadeSeconds(context)) }
     var sleepTimerDeadlineMs by remember { mutableLongStateOf(PlaybackStateHolder.sleepTimerDeadlineMs) }
     var sleepTimerEndOfTrack by remember { mutableStateOf(PlaybackStateHolder.sleepTimerEndOfTrack) }
     var lyricsDocument by remember { mutableStateOf<LyricsDocument?>(null) }
     var timerClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var spectrumLevels by remember { mutableStateOf(List(24) { 0f }) }
-    val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
+    val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
     var customEqPresets by remember { mutableStateOf(loadCustomEqPresets(context)) }
     var userPlaylists by remember { mutableStateOf(loadUserPlaylists(context)) }
     var favoriteUris by remember { mutableStateOf(loadFavoriteUris(context)) }
@@ -1200,6 +1240,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var queue by remember { mutableStateOf(listOf<LibraryTrack>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var currentTrack by remember { mutableStateOf<LibraryTrack?>(null) }
+    var preloadedQueueIndex by remember { mutableIntStateOf(-1) }
     var isNowPlayingExpanded by remember { mutableStateOf(false) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var activeSection by remember { mutableStateOf(LibrarySection.ALL_SONGS) }
@@ -1211,7 +1252,18 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             sleepTimerDeadlineMs = PlaybackStateHolder.sleepTimerDeadlineMs
             sleepTimerEndOfTrack = PlaybackStateHolder.sleepTimerEndOfTrack
             timerClockMs = System.currentTimeMillis()
+            preloadedQueueIndex = if (AudioBridge.isNativeLibraryLoaded()) {
+                AudioBridge.nativeGetPreloadedQueueIndex()
+            } else {
+                -1
+            }
             delay(250L)
+        }
+    }
+
+    LaunchedEffect(crossfadeSeconds) {
+        if (AudioBridge.isNativeLibraryLoaded()) {
+            AudioBridge.nativeSetCrossfadeSeconds(crossfadeSeconds.toDouble())
         }
     }
 
@@ -1315,6 +1367,12 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         stereoBalance = clamped
         AudioBridge.nativeSetStereoBalance(clamped.toDouble())
         saveStereoBalance(context, clamped)
+    }
+
+    fun updateCrossfadeSeconds(seconds: Float) {
+        val clamped = seconds.coerceIn(0f, 10f)
+        crossfadeSeconds = clamped
+        saveCrossfadeSeconds(context, clamped)
     }
 
     fun setSleepTimer(minutes: Int?, atTrackEnd: Boolean = false) {
@@ -2226,6 +2284,18 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         eqGainsDb = eqGainsDb,
                         onDspGainChange = { updateDspGain(it) },
                         onStereoBalanceChange = { updateStereoBalance(it) },
+                        crossfadeSeconds = crossfadeSeconds,
+                        continuousAlbumNext = isContinuousAlbumPair(
+                            currentTrack,
+                            queue.getOrNull(preloadedQueueIndex)
+                                ?: if (!isShuffle) {
+                                    nextQueueIndex(queue.size, currentIndex, repeatMode, false)
+                                        ?.let(queue::getOrNull)
+                                } else {
+                                    null
+                                }
+                        ),
+                        onCrossfadeSecondsChange = { updateCrossfadeSeconds(it) },
                         onEqBandChange = { band, db -> updateEqBand(band, db) },
                         onResetEq = { resetEqBands() },
                         eqPresets = builtInEqPresets + customEqPresets,
@@ -3565,7 +3635,7 @@ private fun SpectrumVisualizer(
 }
 
 @Composable
-private fun Equalizer5BandCard(
+private fun Equalizer10BandCard(
     gainsDb: List<Float>,
     onBandChange: (Int, Float) -> Unit,
     onReset: () -> Unit
@@ -3574,7 +3644,7 @@ private fun Equalizer5BandCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(254.dp)
+            .height(360.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(
                 Brush.linearGradient(
@@ -3591,7 +3661,7 @@ private fun Equalizer5BandCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "ECUALIZADOR BIQUAD • 64-BIT",
+                text = "ECUALIZADOR DE 10 BANDAS • 64-BIT",
                 color = TextSecondary,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -3784,6 +3854,59 @@ private fun StereoBalanceControlBar(
 }
 
 @Composable
+private fun CrossfadeControlBar(
+    seconds: Float,
+    disabledForAlbumGapless: Boolean,
+    onSecondsChange: (Float) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Crossfade", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(
+                if (seconds <= 0f) "Desactivado" else String.format(Locale.US, "%.1f s", seconds),
+                color = SoftAccent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Slider(
+            value = seconds,
+            onValueChange = onSecondsChange,
+            valueRange = 0f..10f,
+            steps = 19,
+            enabled = !disabledForAlbumGapless,
+            colors = SliderDefaults.colors(
+                thumbColor = TextPrimary,
+                activeTrackColor = SoftAccent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                disabledThumbColor = TextSecondary,
+                disabledActiveTrackColor = TextSecondary.copy(alpha = 0.5f)
+            )
+        )
+        Text(
+            if (disabledForAlbumGapless) {
+                "Desactivado automáticamente entre pistas del mismo álbum en Gapless."
+            } else {
+                "Solapa el final y el inicio de pistas distintas. 0–10 segundos."
+            },
+            color = TextSecondary,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
 private fun CollapsedHomeWithPillPlayer(
     songsListState: LazyListState,
     categoriesListState: LazyListState,
@@ -3819,9 +3942,12 @@ private fun CollapsedHomeWithPillPlayer(
     onRemoveTrackFromPlaylist: (String, String) -> Boolean,
     dspGain: Float,
     stereoBalance: Float,
+    crossfadeSeconds: Float,
+    continuousAlbumNext: Boolean,
     eqGainsDb: List<Float>,
     onDspGainChange: (Float) -> Unit,
     onStereoBalanceChange: (Float) -> Unit,
+    onCrossfadeSecondsChange: (Float) -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onResetEq: () -> Unit,
     eqPresets: List<EqPreset>,
@@ -4081,7 +4207,7 @@ private fun CollapsedHomeWithPillPlayer(
                         onSave = onSaveEqPreset,
                         onDelete = onDeleteEqPreset
                     )
-                    Equalizer5BandCard(
+                    Equalizer10BandCard(
                         gainsDb = eqGainsDb,
                         onBandChange = onEqBandChange,
                         onReset = onResetEq
@@ -4093,6 +4219,11 @@ private fun CollapsedHomeWithPillPlayer(
                     StereoBalanceControlBar(
                         balance = stereoBalance,
                         onBalanceChange = onStereoBalanceChange
+                    )
+                    CrossfadeControlBar(
+                        seconds = crossfadeSeconds,
+                        disabledForAlbumGapless = continuousAlbumNext,
+                        onSecondsChange = onCrossfadeSecondsChange
                     )
                     Row(
                         modifier = Modifier
@@ -5402,7 +5533,11 @@ private fun preloadNextTrack(
             if (requestGeneration != preloadRequestGeneration.get()) {
                 false
             } else {
-                AudioBridge.nativePreloadNext(tempFile.absolutePath, nextIndex)
+                AudioBridge.nativePreloadNext(
+                    tempFile.absolutePath,
+                    nextIndex,
+                    crossfadeAllowed = !isContinuousAlbumPair(tracks[currentIndex], tracks[nextIndex])
+                )
             }
         }
     } finally {
@@ -5576,6 +5711,9 @@ class AuraPlaybackService : Service() {
     override fun onCreate() {
         super.onCreate()
         AuraPlaybackService.isRunning = true
+        if (AudioBridge.isNativeLibraryLoaded()) {
+            AudioBridge.nativeSetCrossfadeSeconds(loadCrossfadeSeconds(applicationContext).toDouble())
+        }
         createChannel()
         audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(

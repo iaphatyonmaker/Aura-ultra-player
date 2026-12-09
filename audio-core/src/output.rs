@@ -15,7 +15,7 @@ use ringbuf::{HeapCons, HeapProd, HeapRb};
 use symphonia::core::audio::Channels;
 
 use crate::decoder::SymphoniaRingPlayer;
-use crate::eq::{BiquadEq5Processor, SharedEqParams};
+use crate::eq::{BiquadEq10Processor, SharedEqParams};
 
 const RESAMPLER_FILTER_TAPS: usize = 32;
 const FFT_SIZE: usize = 1024;
@@ -32,6 +32,7 @@ pub struct PlaybackState {
     master_gain_bits: AtomicU64,
     /// Balance estéreo de -1 (izquierda) a +1 (derecha), también atómico.
     stereo_balance_bits: AtomicU64,
+    crossfade_seconds_bits: AtomicU64,
     /// Contador de frames reproducidos para calcular la posición actual en segundos.
     frames_played: AtomicU64,
     resampler_epoch: AtomicU64,
@@ -39,6 +40,7 @@ pub struct PlaybackState {
     pub preload_epoch: AtomicU64,
     pub track_generation: AtomicU64,
     pub current_queue_index: AtomicI64,
+    pub preloaded_queue_index: AtomicI64,
     spectrum_levels: Arc<[AtomicU32; SPECTRUM_BAND_COUNT]>,
     spectrum_epoch: Arc<AtomicU64>,
     spectrum_sample_rate: Arc<AtomicU32>,
@@ -48,6 +50,7 @@ pub struct PlaybackState {
 pub struct PreloadedPlayer {
     pub player: SymphoniaRingPlayer,
     pub queue_index: i64,
+    pub crossfade_allowed: bool,
 }
 
 impl PlaybackState {
@@ -68,12 +71,14 @@ impl PlaybackState {
             eq_params: SharedEqParams::new(48_000),
             master_gain_bits: AtomicU64::new(1.0_f64.to_bits()),
             stereo_balance_bits: AtomicU64::new(0.0_f64.to_bits()),
+            crossfade_seconds_bits: AtomicU64::new(0.0_f64.to_bits()),
             frames_played: AtomicU64::new(0),
             resampler_epoch: AtomicU64::new(0),
             track_finished: AtomicBool::new(false),
             preload_epoch: AtomicU64::new(0),
             track_generation: AtomicU64::new(0),
             current_queue_index: AtomicI64::new(-1),
+            preloaded_queue_index: AtomicI64::new(-1),
             spectrum_levels: Arc::new(std::array::from_fn(|_| {
                 AtomicU32::new(0.0f32.to_bits())
             })),
@@ -99,6 +104,15 @@ impl PlaybackState {
 
     pub fn get_stereo_balance(&self) -> f64 {
         f64::from_bits(self.stereo_balance_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn set_crossfade_seconds(&self, seconds: f64) {
+        self.crossfade_seconds_bits
+            .store(seconds.clamp(0.0, 10.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn get_crossfade_seconds(&self) -> f64 {
+        f64::from_bits(self.crossfade_seconds_bits.load(Ordering::Relaxed))
     }
 
     pub fn reset_position(&self) {
@@ -140,8 +154,8 @@ impl PlaybackState {
         }
     }
 
-    fn reset_for_next_track(&self) {
-        self.frames_played.store(0, Ordering::Relaxed);
+    fn reset_for_next_track(&self, initial_frames: u64) {
+        self.frames_played.store(initial_frames, Ordering::Relaxed);
         self.resampler_epoch.fetch_add(1, Ordering::Release);
         self.spectrum_epoch.fetch_add(1, Ordering::Release);
         self.track_finished.store(false, Ordering::Release);
@@ -149,9 +163,7 @@ impl PlaybackState {
     }
 }
 
-struct AuraOboeCallback {
-    state: Arc<PlaybackState>,
-    eq: BiquadEq5Processor,
+struct TrackRenderState {
     scratch_f64: Vec<f64>,
     resampler_epoch: u64,
     resampler_has_previous: bool,
@@ -161,6 +173,50 @@ struct AuraOboeCallback {
     resampler_phase: f64,
     pending_samples: Vec<f64>,
     anti_alias_filter: AntiAliasFilter,
+    filter_initialized: bool,
+}
+
+impl TrackRenderState {
+    fn new(epoch: u64) -> Self {
+        Self {
+            scratch_f64: vec![0.0; 4096],
+            resampler_epoch: epoch,
+            resampler_has_previous: false,
+            resampler_ready: false,
+            resampler_previous: (0.0, 0.0),
+            resampler_next: (0.0, 0.0),
+            resampler_phase: 0.0,
+            pending_samples: Vec::with_capacity(8),
+            anti_alias_filter: AntiAliasFilter::new(),
+            filter_initialized: false,
+        }
+    }
+
+    fn reset(&mut self, epoch: u64) {
+        self.resampler_epoch = epoch;
+        self.resampler_has_previous = false;
+        self.resampler_ready = false;
+        self.resampler_previous = (0.0, 0.0);
+        self.resampler_next = (0.0, 0.0);
+        self.resampler_phase = 0.0;
+        self.pending_samples.clear();
+        self.anti_alias_filter = AntiAliasFilter::new();
+        self.filter_initialized = false;
+    }
+}
+
+struct AuraOboeCallback {
+    state: Arc<PlaybackState>,
+    eq: BiquadEq10Processor,
+    next_eq: BiquadEq10Processor,
+    renderer: TrackRenderState,
+    next_renderer: TrackRenderState,
+    current_buffer: Vec<(f64, f64)>,
+    next_buffer: Vec<(f64, f64)>,
+    crossfade_frames: u64,
+    crossfade_total_frames: u64,
+    crossfade_queue_index: i64,
+    last_resampler_epoch: u64,
     spectrum_producer: HeapProd<f32>,
 }
 
@@ -492,66 +548,267 @@ impl AudioOutputCallback for AuraOboeCallback {
         }
 
         let output_rate = stream.get_sample_rate().max(1) as f64;
+        let current_epoch = self.state.resampler_epoch.load(Ordering::Acquire);
+        if current_epoch != self.last_resampler_epoch {
+            self.last_resampler_epoch = current_epoch;
+            self.crossfade_frames = 0;
+            self.crossfade_total_frames = 0;
+            self.crossfade_queue_index = -1;
+            self.next_renderer.reset(current_epoch);
+            self.next_eq.reset_states();
+        }
         self.state
             .spectrum_sample_rate
             .store(output_rate as u32, Ordering::Release);
+        if self.current_buffer.len() < audio_data.len() {
+            self.current_buffer.resize(audio_data.len(), (0.0, 0.0));
+            self.next_buffer.resize(audio_data.len(), (0.0, 0.0));
+        }
+
         let mut output_offset = 0;
-        let mut track_frames_played = 0;
+        let mut track_frames_played = 0u64;
         while output_offset < audio_data.len() {
-            let (rendered_frames, is_drained, has_decode_error) = {
+            let output_offset_before = output_offset;
+            let Some(current_player) = guard.as_ref() else {
+                break;
+            };
+            let current_position_frames = self
+                .state
+                .frames_played
+                .load(Ordering::Relaxed)
+                .saturating_add(track_frames_played);
+            let configured_crossfade = self.state.get_crossfade_seconds();
+            let current_duration = current_player.track_info.duration_seconds;
+            let mut next_guard = self.state.next_player.try_lock().ok();
+            let next_player = next_guard.as_ref().and_then(|next| next.as_ref());
+            let crossfade_pair = next_player.filter(|next| {
+                next.crossfade_allowed
+                    && (next.player.is_preloaded() || self.crossfade_total_frames > 0)
+            });
+            if self.crossfade_total_frames > 0 && next_guard.is_some() {
+                let next_index = crossfade_pair.map_or(-1, |next| next.queue_index);
+                if next_index != self.crossfade_queue_index {
+                    self.crossfade_frames = 0;
+                    self.crossfade_total_frames = 0;
+                    self.crossfade_queue_index = -1;
+                }
+            }
+            let effective_crossfade = if self.crossfade_total_frames > 0 && crossfade_pair.is_some()
+            {
+                self.crossfade_total_frames as f64 / output_rate
+            } else {
+                crossfade_pair
+                    .filter(|_| configured_crossfade > 0.0 && current_duration > 0.0)
+                    .map(|next| {
+                        configured_crossfade
+                            .min(current_duration * 0.5)
+                            .min(next.player.track_info.duration_seconds * 0.5)
+                    })
+                    .unwrap_or(0.0)
+            };
+
+            if effective_crossfade <= 0.0 && self.crossfade_total_frames == 0 {
+                self.crossfade_frames = 0;
+                self.crossfade_total_frames = 0;
+            }
+
+            let current_position_seconds =
+                current_position_frames as f64 / output_rate.max(1.0);
+            let fade_start_seconds = current_duration - effective_crossfade;
+            if effective_crossfade > 0.0
+                && current_position_seconds >= fade_start_seconds
+                && self.crossfade_total_frames == 0
+            {
+                self.crossfade_total_frames =
+                    (effective_crossfade * output_rate).round().max(1.0) as u64;
+                self.crossfade_queue_index =
+                    crossfade_pair.map_or(-1, |next| next.queue_index);
+            }
+
+            if effective_crossfade > 0.0 && self.crossfade_total_frames == 0 {
+                let frames_until_fade =
+                    ((fade_start_seconds - current_position_seconds) * output_rate)
+                        .ceil()
+                        .max(1.0) as usize;
+                let frame_count = frames_until_fade.min(audio_data.len() - output_offset);
                 let Some(player) = guard.as_mut() else {
                     break;
                 };
-                let rendered = self.render_track(
+                let rendered = render_track_audio(
+                    &self.state,
+                    &mut self.renderer,
+                    &mut self.eq,
                     output_rate,
-                    &mut audio_data[output_offset..],
                     player,
+                    &mut self.current_buffer[..frame_count],
                 );
-                (rendered, player.is_drained(), player.decoder_error().is_some())
-            };
-            output_offset += rendered_frames;
-            track_frames_played += rendered_frames;
-
-            if !is_drained || output_offset == audio_data.len() {
-                break;
+                for (offset, &(left, right)) in
+                    self.current_buffer[..rendered].iter().enumerate()
+                {
+                    audio_data[output_offset + offset] =
+                        (soft_limit(left) as f32, soft_limit(right) as f32);
+                }
+                output_offset += rendered;
+                track_frames_played = track_frames_played.saturating_add(rendered as u64);
+            } else if effective_crossfade > 0.0 {
+                let remaining_fade =
+                    self.crossfade_total_frames.saturating_sub(self.crossfade_frames) as usize;
+                if remaining_fade == 0 {
+                    let Some(next) = next_guard.as_mut().and_then(|next| next.as_mut()) else {
+                        break;
+                    };
+                    let Some(current) = guard.as_mut() else {
+                        break;
+                    };
+                    let remaining = audio_data.len() - output_offset;
+                    let rendered_current = render_track_audio(
+                        &self.state,
+                        &mut self.renderer,
+                        &mut self.eq,
+                        output_rate,
+                        current,
+                        &mut self.current_buffer[..remaining],
+                    );
+                    let rendered_next = if rendered_current > 0 {
+                        render_track_audio(
+                            &self.state,
+                            &mut self.next_renderer,
+                            &mut self.next_eq,
+                            output_rate,
+                            &mut next.player,
+                            &mut self.next_buffer[..rendered_current],
+                        )
+                    } else {
+                        0
+                    };
+                    for (offset, &(left, right)) in
+                        self.next_buffer[..rendered_next].iter().enumerate()
+                    {
+                        audio_data[output_offset + offset] =
+                            (soft_limit(left) as f32, soft_limit(right) as f32);
+                    }
+                    self.crossfade_frames =
+                        self.crossfade_frames.saturating_add(rendered_next as u64);
+                    output_offset += rendered_current;
+                    track_frames_played =
+                        track_frames_played.saturating_add(rendered_current as u64);
+                } else {
+                    let frame_count = remaining_fade.min(audio_data.len() - output_offset);
+                    let Some(next) = next_guard.as_mut().and_then(|next| next.as_mut()) else {
+                        break;
+                    };
+                    let Some(current) = guard.as_mut() else {
+                        break;
+                    };
+                    let rendered_current = render_track_audio(
+                        &self.state,
+                        &mut self.renderer,
+                        &mut self.eq,
+                        output_rate,
+                        current,
+                        &mut self.current_buffer[..frame_count],
+                    );
+                    let rendered_next = if rendered_current > 0 {
+                        render_track_audio(
+                            &self.state,
+                            &mut self.next_renderer,
+                            &mut self.next_eq,
+                            output_rate,
+                            &mut next.player,
+                            &mut self.next_buffer[..rendered_current],
+                        )
+                    } else {
+                        0
+                    };
+                    let mixed_frames = rendered_current.min(rendered_next);
+                    for offset in 0..mixed_frames {
+                        let progress = if self.crossfade_total_frames <= 1 {
+                            1.0
+                        } else {
+                            (self.crossfade_frames + offset as u64) as f64
+                                / (self.crossfade_total_frames - 1) as f64
+                        };
+                        let (current_gain, next_gain) = crossfade_weights(progress);
+                        let (current_left, current_right) = self.current_buffer[offset];
+                        let (next_left, next_right) = self.next_buffer[offset];
+                        audio_data[output_offset + offset] = (
+                            soft_limit(current_left * current_gain + next_left * next_gain)
+                                as f32,
+                            soft_limit(current_right * current_gain + next_right * next_gain)
+                                as f32,
+                        );
+                    }
+                    for offset in mixed_frames..rendered_current {
+                        let (left, right) = self.current_buffer[offset];
+                        audio_data[output_offset + offset] =
+                            (soft_limit(left) as f32, soft_limit(right) as f32);
+                    }
+                    self.crossfade_frames =
+                        self.crossfade_frames.saturating_add(mixed_frames as u64);
+                    output_offset += rendered_current;
+                    track_frames_played =
+                        track_frames_played.saturating_add(rendered_current as u64);
+                }
+            } else {
+                let Some(player) = guard.as_mut() else {
+                    break;
+                };
+                let remaining = audio_data.len() - output_offset;
+                let rendered = render_track_audio(
+                    &self.state,
+                    &mut self.renderer,
+                    &mut self.eq,
+                    output_rate,
+                    player,
+                    &mut self.current_buffer[..remaining],
+                );
+                for (offset, &(left, right)) in
+                    self.current_buffer[..rendered].iter().enumerate()
+                {
+                    audio_data[output_offset + offset] =
+                        (soft_limit(left) as f32, soft_limit(right) as f32);
+                }
+                output_offset += rendered;
+                track_frames_played = track_frames_played.saturating_add(rendered as u64);
             }
+
+            let (is_drained, has_decode_error) = guard
+                .as_ref()
+                .map(|player| (player.is_drained(), player.decoder_error().is_some()))
+                .unwrap_or((false, false));
             if has_decode_error {
                 self.state.track_finished.store(true, Ordering::Release);
                 break;
             }
-
-            let Ok(mut next_guard) = self.state.next_player.try_lock() else {
-                break;
-            };
-            let Some(next_player) = next_guard.as_ref() else {
-                self.state.track_finished.store(true, Ordering::Release);
-                break;
-            };
-            if !next_player.player.is_preloaded() {
+            if is_drained {
+                let Some(next_guard) = next_guard.as_mut() else {
+                    break;
+                };
+                let Some(next) = next_guard.as_mut() else {
+                    self.state.track_finished.store(true, Ordering::Release);
+                    break;
+                };
+                if !next.player.is_preloaded() {
+                    break;
+                }
+                if !self.promote_preloaded(&mut guard, next_guard) {
+                    break;
+                }
+                track_frames_played = 0;
+                continue;
+            }
+            if output_offset >= audio_data.len() {
                 break;
             }
-
-            let Some(next_player) = next_guard.take() else {
+            if output_offset == output_offset_before {
                 break;
-            };
-            let Some(old_player) = guard.take() else {
-                self.state.retire_player(next_player.player);
-                break;
-            };
-            *guard = Some(next_player.player);
-            self.state
-                .current_queue_index
-                .store(next_player.queue_index, Ordering::Release);
-            drop(next_guard);
-            self.state.retire_player(old_player);
-            self.state.reset_for_next_track();
-            track_frames_played = 0;
+            }
         }
 
         if track_frames_played > 0 {
             self.state
                 .frames_played
-                .fetch_add(track_frames_played as u64, Ordering::Relaxed);
+                .fetch_add(track_frames_played, Ordering::Relaxed);
         }
         for &(left, right) in audio_data.iter() {
             let _ = self.spectrum_producer.try_push((left + right) * 0.5);
@@ -561,28 +818,76 @@ impl AudioOutputCallback for AuraOboeCallback {
 }
 
 impl AuraOboeCallback {
-    fn render_track(
+    fn promote_preloaded(
         &mut self,
-        output_rate: f64,
-        audio_data: &mut [(f32, f32)],
-        player: &mut SymphoniaRingPlayer,
-    ) -> usize {
+        current: &mut Option<SymphoniaRingPlayer>,
+        next: &mut Option<PreloadedPlayer>,
+    ) -> bool {
+        let Some(next_player) = next.take() else {
+            return false;
+        };
+        let Some(old_player) = current.take() else {
+            self.state.retire_player(next_player.player);
+            return false;
+        };
+        let initial_frames = self.crossfade_frames;
+        if initial_frames == 0 {
+            self.next_renderer
+                .reset(self.state.resampler_epoch.load(Ordering::Relaxed));
+            self.next_eq.reset_states();
+        }
+        *current = Some(next_player.player);
+        std::mem::swap(&mut self.renderer, &mut self.next_renderer);
+        std::mem::swap(&mut self.eq, &mut self.next_eq);
+        self.next_renderer
+            .reset(self.state.resampler_epoch.load(Ordering::Relaxed));
+        self.next_eq.reset_states();
+        self.state
+            .current_queue_index
+            .store(next_player.queue_index, Ordering::Release);
+        self.state
+            .preloaded_queue_index
+            .store(-1, Ordering::Release);
+        self.crossfade_frames = 0;
+        self.crossfade_total_frames = 0;
+        self.crossfade_queue_index = -1;
+        self.state.reset_for_next_track(initial_frames);
+        self.last_resampler_epoch = self.state.resampler_epoch.load(Ordering::Acquire);
+        if initial_frames > 0 {
+            self.renderer.resampler_epoch = self.last_resampler_epoch;
+        }
+        self.state.retire_player(old_player);
+        true
+    }
+}
+
+#[inline]
+fn crossfade_weights(progress: f64) -> (f64, f64) {
+    let angle = progress.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2;
+    (angle.cos(), angle.sin())
+}
+
+fn render_track_audio(
+    state: &PlaybackState,
+    renderer: &mut TrackRenderState,
+    eq: &mut BiquadEq10Processor,
+    output_rate: f64,
+    player: &mut SymphoniaRingPlayer,
+    audio_data: &mut [(f64, f64)],
+) -> usize {
         let channels = player.track_info.channels.max(1);
         let source_rate = player.track_info.sample_rate.max(1) as f64;
         let ratio = source_rate / output_rate;
-        let epoch = self.state.resampler_epoch.load(Ordering::Relaxed);
-        if epoch != self.resampler_epoch {
-            self.resampler_epoch = epoch;
-            self.resampler_has_previous = false;
-            self.resampler_ready = false;
-            self.resampler_phase = 0.0;
-            self.pending_samples.clear();
-            self.anti_alias_filter.reset(ratio);
+        let epoch = state.resampler_epoch.load(Ordering::Relaxed);
+        if epoch != renderer.resampler_epoch || !renderer.filter_initialized {
+            renderer.reset(epoch);
+            renderer.anti_alias_filter.reset(ratio);
+            renderer.filter_initialized = true;
         }
         let mut source_frames_needed: usize =
-            if self.resampler_has_previous { 0 } else { 1 };
-        let mut resampler_ready = self.resampler_ready;
-        let mut phase = self.resampler_phase;
+            if renderer.resampler_has_previous { 0 } else { 1 };
+        let mut resampler_ready = renderer.resampler_ready;
+        let mut phase = renderer.resampler_phase;
         for _ in 0..audio_data.len() {
             if !resampler_ready {
                 source_frames_needed += 1;
@@ -595,88 +900,87 @@ impl AuraOboeCallback {
             phase += ratio;
         }
         let needed_samples = source_frames_needed.saturating_mul(channels);
-        if self.scratch_f64.len() < needed_samples {
-            self.scratch_f64.resize(needed_samples, 0.0);
+        if renderer.scratch_f64.len() < needed_samples {
+            renderer.scratch_f64.resize(needed_samples, 0.0);
         }
-        let carried_samples = self.pending_samples.len();
+        let carried_samples = renderer.pending_samples.len();
         let samples_to_read = needed_samples.saturating_sub(carried_samples);
         let read_samples = player.pop_samples(
-            &mut self.scratch_f64[carried_samples..carried_samples + samples_to_read],
+            &mut renderer.scratch_f64[carried_samples..carried_samples + samples_to_read],
         );
-        self.scratch_f64[..carried_samples].copy_from_slice(&self.pending_samples);
+        renderer.scratch_f64[..carried_samples].copy_from_slice(&renderer.pending_samples);
         let total_samples = carried_samples + read_samples;
         let available_frames = total_samples / channels;
         let remainder_start = available_frames * channels;
-        self.pending_samples.clear();
-        self.pending_samples
-            .extend_from_slice(&self.scratch_f64[remainder_start..total_samples]);
+        renderer.pending_samples.clear();
+        renderer
+            .pending_samples
+            .extend_from_slice(&renderer.scratch_f64[remainder_start..total_samples]);
         let mut source_index = 0;
-        let gain = self.state.get_gain();
-        let balance = self.state.get_stereo_balance();
+        let gain = state.get_gain();
+        let balance = state.get_stereo_balance();
         let mut frames_played = 0;
 
         for frame in audio_data.iter_mut() {
-            if !self.resampler_has_previous {
+            if !renderer.resampler_has_previous {
                 if source_index >= available_frames {
                     break;
                 }
                 let source_frame = stereo_frame(
-                    &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
+                    &renderer.scratch_f64[source_index * channels..(source_index + 1) * channels],
                     channels,
                     &player.track_info.channel_order,
                 );
-                self.resampler_previous = self.anti_alias_filter.process(source_frame);
+                renderer.resampler_previous =
+                    renderer.anti_alias_filter.process(source_frame);
                 source_index += 1;
-                self.resampler_has_previous = true;
+                renderer.resampler_has_previous = true;
             }
 
-            if !self.resampler_ready {
+            if !renderer.resampler_ready {
                 if source_index >= available_frames {
                     break;
                 }
                 let source_frame = stereo_frame(
-                    &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
+                    &renderer.scratch_f64[source_index * channels..(source_index + 1) * channels],
                     channels,
                     &player.track_info.channel_order,
                 );
-                self.resampler_next = self.anti_alias_filter.process(source_frame);
+                renderer.resampler_next = renderer.anti_alias_filter.process(source_frame);
                 source_index += 1;
-                self.resampler_ready = true;
+                renderer.resampler_ready = true;
             }
 
-            while self.resampler_phase >= 1.0 {
+            while renderer.resampler_phase >= 1.0 {
                 if source_index >= available_frames {
                     break;
                 }
-                self.resampler_previous = self.resampler_next;
+                renderer.resampler_previous = renderer.resampler_next;
                 let source_frame = stereo_frame(
-                    &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
+                    &renderer.scratch_f64[source_index * channels..(source_index + 1) * channels],
                     channels,
                     &player.track_info.channel_order,
                 );
-                self.resampler_next = self.anti_alias_filter.process(source_frame);
+                renderer.resampler_next = renderer.anti_alias_filter.process(source_frame);
                 source_index += 1;
-                self.resampler_phase -= 1.0;
+                renderer.resampler_phase -= 1.0;
             }
-            if self.resampler_phase >= 1.0 {
+            if renderer.resampler_phase >= 1.0 {
                 break;
             }
 
-            let (prev_l, prev_r) = self.resampler_previous;
-            let (next_l, next_r) = self.resampler_next;
-            let raw_l = prev_l + (next_l - prev_l) * self.resampler_phase;
-            let raw_r = prev_r + (next_r - prev_r) * self.resampler_phase;
-            let (eq_l, eq_r) = self.eq.process_frame(raw_l, raw_r);
+            let (prev_l, prev_r) = renderer.resampler_previous;
+            let (next_l, next_r) = renderer.resampler_next;
+            let raw_l = prev_l + (next_l - prev_l) * renderer.resampler_phase;
+            let raw_r = prev_r + (next_r - prev_r) * renderer.resampler_phase;
+            let (eq_l, eq_r) = eq.process_frame(raw_l, raw_r);
             let (balanced_l, balanced_r) = apply_stereo_balance(eq_l, eq_r, balance);
-            let left_64 = soft_limit(balanced_l * gain);
-            let right_64 = soft_limit(balanced_r * gain);
-            *frame = (left_64 as f32, right_64 as f32);
+            *frame = (balanced_l * gain, balanced_r * gain);
             frames_played += 1;
-            self.resampler_phase += ratio;
+            renderer.resampler_phase += ratio;
         }
 
-        frames_played
-    }
+    frames_played
 }
 
 #[inline]
@@ -798,21 +1102,22 @@ fn open_stream_with_mode(
     let initial_sr = target_rate.max(1) as u32;
     state.eq_params.set_sample_rate(initial_sr);
     state.spectrum_sample_rate.store(initial_sr, Ordering::Release);
-    let eq_proc = BiquadEq5Processor::new(Arc::clone(&state.eq_params), initial_sr);
+    let eq_proc = BiquadEq10Processor::new(Arc::clone(&state.eq_params), initial_sr);
+    let next_eq_proc = BiquadEq10Processor::new(Arc::clone(&state.eq_params), initial_sr);
     let (spectrum_producer, spectrum_worker) = start_spectrum_worker(state);
 
     let callback = AuraOboeCallback {
         state: Arc::clone(state),
         eq: eq_proc,
-        scratch_f64: vec![0.0; 4096],
-        resampler_epoch: state.resampler_epoch.load(Ordering::Relaxed),
-        resampler_has_previous: false,
-        resampler_ready: false,
-        resampler_previous: (0.0, 0.0),
-        resampler_next: (0.0, 0.0),
-        resampler_phase: 0.0,
-        pending_samples: Vec::with_capacity(8),
-        anti_alias_filter: AntiAliasFilter::new(),
+        next_eq: next_eq_proc,
+        renderer: TrackRenderState::new(state.resampler_epoch.load(Ordering::Relaxed)),
+        next_renderer: TrackRenderState::new(state.resampler_epoch.load(Ordering::Relaxed)),
+        current_buffer: vec![(0.0, 0.0); 4096],
+        next_buffer: vec![(0.0, 0.0); 4096],
+        crossfade_frames: 0,
+        crossfade_total_frames: 0,
+        crossfade_queue_index: -1,
+        last_resampler_epoch: state.resampler_epoch.load(Ordering::Relaxed),
         spectrum_producer,
     };
 
@@ -834,21 +1139,22 @@ fn open_stream_compatible(
     let initial_sr = DefaultStreamValues::get_sample_rate().max(44_100) as u32;
     state.eq_params.set_sample_rate(initial_sr);
     state.spectrum_sample_rate.store(initial_sr, Ordering::Release);
-    let eq_proc = BiquadEq5Processor::new(Arc::clone(&state.eq_params), initial_sr);
+    let eq_proc = BiquadEq10Processor::new(Arc::clone(&state.eq_params), initial_sr);
+    let next_eq_proc = BiquadEq10Processor::new(Arc::clone(&state.eq_params), initial_sr);
     let (spectrum_producer, spectrum_worker) = start_spectrum_worker(state);
 
     let callback = AuraOboeCallback {
         state: Arc::clone(state),
         eq: eq_proc,
-        scratch_f64: vec![0.0; 4096],
-        resampler_epoch: state.resampler_epoch.load(Ordering::Relaxed),
-        resampler_has_previous: false,
-        resampler_ready: false,
-        resampler_previous: (0.0, 0.0),
-        resampler_next: (0.0, 0.0),
-        resampler_phase: 0.0,
-        pending_samples: Vec::with_capacity(8),
-        anti_alias_filter: AntiAliasFilter::new(),
+        next_eq: next_eq_proc,
+        renderer: TrackRenderState::new(state.resampler_epoch.load(Ordering::Relaxed)),
+        next_renderer: TrackRenderState::new(state.resampler_epoch.load(Ordering::Relaxed)),
+        current_buffer: vec![(0.0, 0.0); 4096],
+        next_buffer: vec![(0.0, 0.0); 4096],
+        crossfade_frames: 0,
+        crossfade_total_frames: 0,
+        crossfade_queue_index: -1,
+        last_resampler_epoch: state.resampler_epoch.load(Ordering::Relaxed),
         spectrum_producer,
     };
 
@@ -945,6 +1251,16 @@ mod tests {
         for sample in [-100.0, -2.0, -1.0, 1.0, 2.0, 100.0] {
             assert!(soft_limit(sample).abs() <= 1.0);
         }
+
+        #[test]
+        fn crossfade_uses_equal_power_weights() {
+            assert_eq!(crossfade_weights(0.0), (1.0, 0.0));
+            let middle = crossfade_weights(0.5);
+            assert!((middle.0 * middle.0 + middle.1 * middle.1 - 1.0).abs() < 1e-12);
+            let end = crossfade_weights(1.0);
+            assert!(end.0.abs() < 1e-12);
+            assert_eq!(end.1, 1.0);
+        }
         assert_eq!(soft_limit(f64::NAN), 0.0);
     }
 
@@ -964,5 +1280,14 @@ mod tests {
         assert_eq!(apply_stereo_balance(0.5, -0.5, 0.0), (0.5, -0.5));
         assert_eq!(apply_stereo_balance(0.5, -0.5, 1.0), (0.0, -0.5));
         assert_eq!(apply_stereo_balance(0.5, -0.5, -1.0), (0.5, 0.0));
+    }
+
+    #[test]
+    fn crossfade_duration_is_clamped_to_supported_range() {
+        let state = PlaybackState::new();
+        state.set_crossfade_seconds(-1.0);
+        assert_eq!(state.get_crossfade_seconds(), 0.0);
+        state.set_crossfade_seconds(12.0);
+        assert_eq!(state.get_crossfade_seconds(), 10.0);
     }
 }

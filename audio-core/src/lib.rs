@@ -20,6 +20,17 @@ struct AudioEngineController {
     active_sample_rate: u32,
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetCrossfadeSeconds(
+    _env: JNIEnv,
+    _class: JClass,
+    seconds: jdouble,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.set_crossfade_seconds(seconds);
+    }
+}
+
 static CONTROLLER: OnceLock<Mutex<AudioEngineController>> = OnceLock::new();
 
 fn get_controller() -> &'static Mutex<AudioEngineController> {
@@ -142,6 +153,9 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
         }
     };
     playback_state.preload_epoch.fetch_add(1, Ordering::AcqRel);
+    playback_state
+        .preloaded_queue_index
+        .store(-1, Ordering::Release);
     let pending_player = match playback_state.next_player.lock() {
         Ok(mut pending) => pending.take(),
         Err(error) => {
@@ -229,6 +243,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePreloadNext(
     _class: JClass,
     path: JString,
     queue_index: jint,
+    crossfade_allowed: jboolean,
 ) -> jboolean {
     if queue_index < 0 {
         return JNI_FALSE;
@@ -256,6 +271,9 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePreloadNext(
         }
     };
     drop(replaced);
+    state
+        .preloaded_queue_index
+        .store(-1, Ordering::Release);
     let next_player = match SymphoniaRingPlayer::open_file(&path, 262_144) {
         Ok(player) => player,
         Err(error) => {
@@ -279,7 +297,11 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePreloadNext(
     let replaced = pending.replace(PreloadedPlayer {
         player: next_player,
         queue_index: queue_index as i64,
+        crossfade_allowed: crossfade_allowed == JNI_TRUE,
     });
+    state
+        .preloaded_queue_index
+        .store(queue_index as i64, Ordering::Release);
     drop(pending);
     drop(replaced);
     JNI_TRUE
@@ -295,7 +317,21 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeClearPreloade
         if let Ok(mut next_player) = ctrl.state.next_player.lock() {
             next_player.take();
         }
+        ctrl.state
+            .preloaded_queue_index
+            .store(-1, Ordering::Release);
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPreloadedQueueIndex(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    get_controller()
+        .lock()
+        .map(|ctrl| ctrl.state.preloaded_queue_index.load(Ordering::Acquire) as jint)
+        .unwrap_or(-1)
 }
 
 #[no_mangle]
