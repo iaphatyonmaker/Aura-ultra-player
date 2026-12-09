@@ -217,7 +217,8 @@ impl AudioOutputCallback for AuraOboeCallback {
             return DataCallbackResult::Continue;
         }
 
-        let Ok(mut guard) = self.state.player.try_lock() else {
+        let playback_state = Arc::clone(&self.state);
+        let Ok(mut guard) = playback_state.player.try_lock() else {
             return DataCallbackResult::Continue;
         };
         if guard.is_none() {
