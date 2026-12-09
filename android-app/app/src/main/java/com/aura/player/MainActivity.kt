@@ -36,12 +36,12 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import androidx.media.MediaBrowserCompat
+import android.support.v4.media.MediaBrowserCompat
 import androidx.media.MediaBrowserServiceCompat
-import androidx.media.MediaDescriptionCompat
-import androidx.media.MediaMetadataCompat
-import androidx.media.MediaSessionCompat
-import androidx.media.PlaybackStateCompat
+import android.support.v4.media.MediaDescriptionCompat
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
