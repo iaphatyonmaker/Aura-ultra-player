@@ -1,47 +1,20 @@
 package com.aura.ultraplayer
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.RectF
 import android.media.AudioAttributes
-import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.media.MediaMetadataRetriever
-import android.view.KeyEvent
-import android.view.View
-import android.widget.RemoteViews
-import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
-import android.support.v4.media.MediaBrowserCompat
-import androidx.media.MediaBrowserServiceCompat
-import android.support.v4.media.MediaDescriptionCompat
-import android.support.v4.media.MediaMetadataCompat
-import android.support.v4.media.session.MediaSessionCompat
-import android.support.v4.media.session.PlaybackStateCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
@@ -159,9 +132,9 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 private enum class AppearanceMode(val title: String, val description: String) {
-    AURA_DARK("Oscuro Aura", "Tema actual"),
-    OLED_BLACK("Negro OLED", "Negro puro para pantallas OLED"),
-    PEARL_WHITE("Blanco Perla", "Claro, con acentos carmesí y oro")
+    PEARL_WHITE("Blanco / Rojo / Oro", "Fondo blanco perla con acentos carmesí y oro"),
+    AURA_DARK("Oscuro Aura", "Tema oscuro actual"),
+    OLED_BLACK("Negro OLED", "Negro puro (#000000) para ahorro en AMOLED")
 }
 
 private enum class AlbumViewMode(val title: String) {
@@ -174,11 +147,14 @@ private data class AppearancePalette(
     val cardStart: Color,
     val cardEnd: Color,
     val drawer: Color,
+    val drawerEnd: Color,
     val border: Color,
     val text: Color,
     val secondaryText: Color,
     val accent: Color,
     val gold: Color,
+    val surfaceTint: Color,
+    val trackInactive: Color,
     val goldGradient: List<Color>
 )
 
@@ -191,12 +167,15 @@ private object AppearanceState {
                 background = Color(0xFF0A0B0E),
                 cardStart = Color(0xFF1F2330).copy(alpha = 0.78f),
                 cardEnd = Color(0xFF12151E).copy(alpha = 0.88f),
-                drawer = Color(0xFF131620).copy(alpha = 0.88f),
+                drawer = Color(0xFF131620).copy(alpha = 0.92f),
+                drawerEnd = Color(0xFF0E1017).copy(alpha = 0.96f),
                 border = Color.White.copy(alpha = 0.11f),
                 text = Color(0xFFF3F5F8),
                 secondaryText = Color(0xFF98A0B0),
                 accent = Color(0xFFA7B8D9),
                 gold = Color(0xFFFFD54A),
+                surfaceTint = Color.White,
+                trackInactive = Color.White.copy(alpha = 0.16f),
                 goldGradient = listOf(
                     Color(0xFFB8860B),
                     Color(0xFFFFD54A),
@@ -207,14 +186,17 @@ private object AppearanceState {
             )
             AppearanceMode.OLED_BLACK -> AppearancePalette(
                 background = Color.Black,
-                cardStart = Color(0xFF111115),
-                cardEnd = Color(0xFF08080A),
-                drawer = Color(0xFF09090B),
-                border = Color.White.copy(alpha = 0.13f),
+                cardStart = Color(0xFF101014),
+                cardEnd = Color(0xFF050507),
+                drawer = Color(0xFF070709),
+                drawerEnd = Color.Black,
+                border = Color.White.copy(alpha = 0.14f),
                 text = Color(0xFFF5F5F7),
                 secondaryText = Color(0xFFA3A5AE),
                 accent = Color(0xFFC1CBE0),
                 gold = Color(0xFFFFB300),
+                surfaceTint = Color.White,
+                trackInactive = Color.White.copy(alpha = 0.18f),
                 goldGradient = listOf(
                     Color(0xFFD4AF37),
                     Color(0xFFFFB300),
@@ -224,21 +206,24 @@ private object AppearanceState {
                 )
             )
             AppearanceMode.PEARL_WHITE -> AppearancePalette(
-                background = Color(0xFFFAFAFC),
+                background = Color(0xFFFAF8F5),
                 cardStart = Color.White,
-                cardEnd = Color(0xFFFFFFFF),
-                drawer = Color.White,
-                border = Color(0xFF121318).copy(alpha = 0.14f),
+                cardEnd = Color(0xFFF7F4F1),
+                drawer = Color(0xFFFCFBF9),
+                drawerEnd = Color(0xFFF2ECE7),
+                border = Color(0xFF121318).copy(alpha = 0.15f),
                 text = Color(0xFF121318),
-                secondaryText = Color(0xFF4C4D55),
-                accent = Color(0xFFD91E36),
-                gold = Color(0xFFD4AF37),
+                secondaryText = Color(0xFF474852),
+                accent = Color(0xFFC8102E),
+                gold = Color(0xFFB8860B),
+                surfaceTint = Color(0xFF121318),
+                trackInactive = Color(0xFF121318).copy(alpha = 0.16f),
                 goldGradient = listOf(
+                    Color(0xFFA67C00),
                     Color(0xFFD4AF37),
-                    Color(0xFFFFB300),
-                    Color(0xFFFFD45C),
-                    Color(0xFFFFB300),
-                    Color(0xFFD4AF37)
+                    Color(0xFFC8102E),
+                    Color(0xFFD4AF37),
+                    Color(0xFFA67C00)
                 )
             )
         }
@@ -248,11 +233,14 @@ private val BgDark: Color get() = AppearanceState.palette.background
 private val CardGlassStart: Color get() = AppearanceState.palette.cardStart
 private val CardGlassEnd: Color get() = AppearanceState.palette.cardEnd
 private val DrawerGlassBg: Color get() = AppearanceState.palette.drawer
+private val DrawerGlassEnd: Color get() = AppearanceState.palette.drawerEnd
 private val SubtleBorder: Color get() = AppearanceState.palette.border
 private val TextPrimary: Color get() = AppearanceState.palette.text
 private val TextSecondary: Color get() = AppearanceState.palette.secondaryText
 private val SoftAccent: Color get() = AppearanceState.palette.accent
 private val GoldAccent: Color get() = AppearanceState.palette.gold
+private val SurfaceTint: Color get() = AppearanceState.palette.surfaceTint
+private val TrackInactive: Color get() = AppearanceState.palette.trackInactive
 private val GoldStaticBrush: Brush get() = Brush.linearGradient(AppearanceState.palette.goldGradient)
 
 @Composable
@@ -260,18 +248,18 @@ private fun AuraMaterialTheme(content: @Composable () -> Unit) {
     val mode = AppearanceState.mode.value
     val colorScheme = if (mode == AppearanceMode.PEARL_WHITE) {
         lightColorScheme(
-            primary = Color(0xFFD91E36),
+            primary = Color(0xFFC8102E),
             onPrimary = Color.White,
             secondary = Color(0xFFD4AF37),
             onSecondary = Color(0xFF121318),
-            tertiary = Color(0xFFFFB300),
-            onTertiary = Color(0xFF121318),
-            background = Color(0xFFFAFAFC),
+            tertiary = Color(0xFFB8860B),
+            onTertiary = Color.White,
+            background = Color(0xFFFAF8F5),
             onBackground = Color(0xFF121318),
-            surface = Color.White,
+            surface = Color(0xFFFDFBFA),
             onSurface = Color(0xFF121318),
-            surfaceVariant = Color(0xFFF1F1F5),
-            onSurfaceVariant = Color(0xFF4C4D55),
+            surfaceVariant = Color(0xFFF1ECE8),
+            onSurfaceVariant = Color(0xFF474852),
             outline = Color(0xFF777880)
         )
     } else {
@@ -291,7 +279,7 @@ private fun AuraMaterialTheme(content: @Composable () -> Unit) {
 private val EqBandLabels = listOf("31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
 
 private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma", "dsf", "dff")
-private val preloadRequestGeneration = AtomicLong()
+internal val preloadRequestGeneration = AtomicLong()
 private val preloadOperationLock = Any()
 
 private enum class LibrarySection(val title: String) {
@@ -332,7 +320,7 @@ private fun isLosslessTrack(track: LibraryTrack): Boolean =
 private fun hasScannerAlert(track: LibraryTrack): Boolean =
     track.isDamaged || track.suspiciousHiRes || track.inspectionUnavailable
 
-private data class TrackMetadata(
+internal data class TrackMetadata(
     val title: String,
     val artist: String,
     val album: String,
@@ -364,7 +352,7 @@ private data class LyricsDocument(
     val unsyncedText: String? = null
 )
 
-private data class LibraryTrack(
+internal data class LibraryTrack(
     val uri: Uri,
     val sourceUri: Uri = uri,
     val folderUri: Uri,
@@ -485,7 +473,7 @@ private data class CategoryGroup(
     val tracks: List<LibraryTrack>
 )
 
-private object BackgroundLibraryManager {
+internal object BackgroundLibraryManager {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanLock = Any()
     @Volatile
@@ -752,7 +740,7 @@ private fun saveTrackMetadataOverride(
     saved
 }
 
-private data class SavedPlayback(
+internal data class SavedPlayback(
     val queueUris: List<String>,
     val index: Int,
     val elapsed: Double,
@@ -760,23 +748,23 @@ private data class SavedPlayback(
     val wasPlaying: Boolean
 )
 
-private data class UserPlaylist(
+internal data class UserPlaylist(
     val id: String,
     val name: String,
     val trackUris: List<String>
 )
 
-private data class TrackPlayStats(
+internal data class TrackPlayStats(
     val playCount: Int,
     val lastPlayedAt: Long
 )
 
-private data class PlayedTrackEvent(
+internal data class PlayedTrackEvent(
     val uri: String,
     val playedAt: Long
 )
 
-private data class PlaybackLibraryStats(
+internal data class PlaybackLibraryStats(
     val tracks: Map<String, TrackPlayStats> = emptyMap(),
     val history: List<PlayedTrackEvent> = emptyList()
 )
@@ -887,7 +875,7 @@ private fun parseCueTimeFrames(value: String): Long? {
 
 private val playbackStatsLock = Any()
 
-private fun loadFavoriteUris(context: Context): Set<String> =
+internal fun loadFavoriteUris(context: Context): Set<String> =
     context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .getStringSet("favorite_track_uris_v1", emptySet())
         .orEmpty()
@@ -934,7 +922,7 @@ private fun loadPlaybackLibraryStats(context: Context): PlaybackLibraryStats {
     }
 }
 
-private fun recordTrackPlay(context: Context, uri: String): PlaybackLibraryStats? =
+internal fun recordTrackPlay(context: Context, uri: String): PlaybackLibraryStats? =
     synchronized(playbackStatsLock) {
         val current = loadPlaybackLibraryStats(context)
         val now = System.currentTimeMillis()
@@ -1286,7 +1274,7 @@ private fun readPlayerBackupText(context: Context, uri: Uri): String {
     }
 }
 
-private fun loadUserPlaylists(context: Context): List<UserPlaylist> {
+internal fun loadUserPlaylists(context: Context): List<UserPlaylist> {
     val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .getString("user_playlists_v1", null) ?: return emptyList()
     return try {
@@ -1419,7 +1407,7 @@ private fun showLastCrashIfAny(context: Context) {
     }
 }
 
-private fun recordServiceError(context: Context, throwable: Throwable) {
+internal fun recordServiceError(context: Context, throwable: Throwable) {
     try {
         val text = buildString {
             append("[svc] ")
@@ -1441,7 +1429,7 @@ private fun recordServiceError(context: Context, throwable: Throwable) {
     }
 }
 
-private fun savePlaybackState(context: Context) {
+internal fun savePlaybackState(context: Context) {
     try {
         val preferences = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         if (PlaybackStateHolder.queueUris.isEmpty() || PlaybackStateHolder.index !in PlaybackStateHolder.queueUris.indices) {
@@ -1511,7 +1499,7 @@ private object EngineGate {
     var failed: Boolean = false
 }
 
-private fun loadPlaybackState(context: Context): SavedPlayback? {
+internal fun loadPlaybackState(context: Context): SavedPlayback? {
     return try {
         val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         val raw = prefs.getString("last_playback_v1", null) ?: return null
@@ -1533,7 +1521,7 @@ private fun loadPlaybackState(context: Context): SavedPlayback? {
     }
 }
 
-private object PlaybackStateHolder {
+internal object PlaybackStateHolder {
     @Volatile
     var queueUris: List<String> = emptyList()
 
@@ -1780,7 +1768,7 @@ private fun verifyPreferredMixerOutput(context: Context) {
     }
 }
 
-private fun refreshActiveOutputMixerPreference(context: Context) {
+internal fun refreshActiveOutputMixerPreference(context: Context) {
     if (!AudioBridge.isNativeLibraryLoaded()) {
         clearPreferredMixerAttributes(context)
         return
@@ -1844,7 +1832,7 @@ private fun audioOutputDescription(
     return "$source → $processing → $outputName · $finalRate$mixerStatus"
 }
 
-private fun applyPlaybackOutputGain(scale: Float = 1.0f) {
+internal fun applyPlaybackOutputGain(scale: Float = 1.0f) {
     val gain = PlaybackStateHolder.dspGain *
         PlaybackStateHolder.focusDuckMultiplier *
         scale.coerceIn(0f, 1f)
@@ -1889,7 +1877,7 @@ private fun saveAlbumViewMode(context: Context, mode: AlbumViewMode) {
         .apply()
 }
 
-private fun loadReplayGainMode(context: Context): Int =
+internal fun loadReplayGainMode(context: Context): Int =
     context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .getInt("replay_gain_mode_v1", 0)
         .coerceIn(0, 2)
@@ -1901,7 +1889,7 @@ private fun saveReplayGainMode(context: Context, mode: Int) {
         .apply()
 }
 
-private fun loadCrossfadeSeconds(context: Context): Float =
+internal fun loadCrossfadeSeconds(context: Context): Float =
     context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .getFloat("crossfade_seconds_v1", 0f)
         .coerceIn(0f, 10f)
@@ -1923,7 +1911,7 @@ private fun isContinuousAlbumPair(current: LibraryTrack?, next: LibraryTrack?): 
         current.artist.trim().equals(next.artist.trim(), ignoreCase = true)
 }
 
-private fun beginSleepTimerFade(context: Context) {
+internal fun beginSleepTimerFade(context: Context) {
     synchronized(PlaybackStateHolder) {
         if (PlaybackStateHolder.sleepTimerFading) return
         PlaybackStateHolder.sleepTimerFading = true
@@ -1957,7 +1945,7 @@ private fun beginSleepTimerFade(context: Context) {
     handler.post(fade)
 }
 
-private fun consumeNativeTrackChange(generation: Long, queueIndex: Int): Int? =
+internal fun consumeNativeTrackChange(generation: Long, queueIndex: Int): Int? =
     synchronized(PlaybackStateHolder) {
     if (generation <= PlaybackStateHolder.handledTrackGeneration) {
         return@synchronized null
@@ -2839,6 +2827,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 )
             }
         }
+        AuraPlaybackService.refreshFromState(context)
     }
 
     LaunchedEffect(isPlaying, queue.size, repeatMode, isUserScrubbing) {
@@ -3029,6 +3018,17 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             PlaybackStateHolder.elapsed = 0.0
             PlaybackStateHolder.duration = durationSeconds
         }
+        PlaybackCommandBus.onExternalRepeatModeChanged = { externalRepeat ->
+            repeatMode = externalRepeat.coerceIn(0, 2)
+        }
+        PlaybackCommandBus.onExternalShuffleChanged = { externalShuffle ->
+            isShuffle = externalShuffle
+        }
+        PlaybackCommandBus.onExternalSeekCompleted = { targetSec ->
+            elapsedSeconds = targetSec
+            val effectiveDuration = if (durationSeconds > 0.0) durationSeconds else 240.0
+            progress = (targetSec / effectiveDuration).toFloat().coerceIn(0f, 1f)
+        }
         onDispose {
             PlaybackCommandBus.onPlay = null
             PlaybackCommandBus.onPause = null
@@ -3039,6 +3039,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             PlaybackCommandBus.isPlayingProvider = null
             PlaybackCommandBus.metadataProvider = null
             PlaybackCommandBus.onExternalQueueChanged = null
+            PlaybackCommandBus.onExternalRepeatModeChanged = null
+            PlaybackCommandBus.onExternalShuffleChanged = null
+            PlaybackCommandBus.onExternalSeekCompleted = null
         }
     }
 
@@ -3167,26 +3170,53 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 .background(BgDark)
                 .blur(contentBlurRadius)
         ) {
-            BlurredCoverBackdrop(artwork = currentArtwork, darkAlpha = 0.88f, bottomLift = 0.30f)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF283A5A).copy(alpha = blurAlpha), Color.Transparent),
-                        center = Offset(size.width * (0.35f + drift), size.height * 0.25f),
-                        radius = size.width * 0.95f
-                    ),
-                    radius = size.width * 0.95f,
-                    center = Offset(size.width * (0.35f + drift), size.height * 0.25f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF3A3248).copy(alpha = blurAlpha * 0.7f), Color.Transparent),
-                        center = Offset(size.width * (0.65f - drift), size.height * 0.78f),
-                        radius = size.width * 0.90f
-                    ),
-                    radius = size.width * 0.90f,
-                    center = Offset(size.width * (0.65f - drift), size.height * 0.78f)
-                )
+            BlurredCoverBackdrop(
+                artwork = currentArtwork,
+                darkAlpha = if (appearanceMode == AppearanceMode.OLED_BLACK) 0.94f else 0.88f,
+                bottomLift = if (appearanceMode == AppearanceMode.OLED_BLACK) 0.08f else 0.30f
+            )
+            if (appearanceMode == AppearanceMode.AURA_DARK) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF283A5A).copy(alpha = blurAlpha), Color.Transparent),
+                            center = Offset(size.width * (0.35f + drift), size.height * 0.25f),
+                            radius = size.width * 0.95f
+                        ),
+                        radius = size.width * 0.95f,
+                        center = Offset(size.width * (0.35f + drift), size.height * 0.25f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF3A3248).copy(alpha = blurAlpha * 0.7f), Color.Transparent),
+                            center = Offset(size.width * (0.65f - drift), size.height * 0.78f),
+                            radius = size.width * 0.90f
+                        ),
+                        radius = size.width * 0.90f,
+                        center = Offset(size.width * (0.65f - drift), size.height * 0.78f)
+                    )
+                }
+            } else if (appearanceMode == AppearanceMode.PEARL_WHITE) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFC8102E).copy(alpha = 0.06f), Color.Transparent),
+                            center = Offset(size.width * (0.28f + drift), size.height * 0.20f),
+                            radius = size.width * 0.85f
+                        ),
+                        radius = size.width * 0.85f,
+                        center = Offset(size.width * (0.28f + drift), size.height * 0.20f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFD4AF37).copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * (0.72f - drift), size.height * 0.80f),
+                            radius = size.width * 0.85f
+                        ),
+                        radius = size.width * 0.85f,
+                        center = Offset(size.width * (0.72f - drift), size.height * 0.80f)
+                    )
+                }
             }
 
             AnimatedContent(
@@ -3286,6 +3316,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                             elapsedSeconds = targetSec
                             PlaybackStateHolder.elapsed = targetSec
                             AudioBridge.nativeSeekToSeconds(targetSec)
+                            AuraPlaybackService.refreshFromState(context)
                         },
                         onTogglePlay = { setPlaybackPlaying(!isPlaying) },
                         onSkipNext = { skipNext() },
@@ -3536,7 +3567,7 @@ private fun BlurLibraryDrawer(
                 Brush.verticalGradient(
                     colors = listOf(
                         DrawerGlassBg,
-                        Color(0xFF0E1017).copy(alpha = 0.94f)
+                        DrawerGlassEnd
                     )
                 )
             )
@@ -3558,7 +3589,7 @@ private fun BlurLibraryDrawer(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (isSelected) Color.White.copy(alpha = 0.12f) else Color.Transparent
+                        if (isSelected) SurfaceTint.copy(alpha = 0.12f) else Color.Transparent
                     )
                     .clickable { onSelectSection(section) }
                     .padding(horizontal = 14.dp, vertical = 13.dp),
@@ -3639,8 +3670,8 @@ private fun LivingWaveformMenuButton(isPlaying: Boolean, onClick: () -> Unit) {
             .size(width = 46.dp, height = 34.dp)
             .clip(RoundedCornerShape(50))
             .background(
-                if (isPlaying) SoftAccent.copy(alpha = 0.10f)
-                else Color.White.copy(alpha = 0.08f)
+                if (isPlaying) SoftAccent.copy(alpha = 0.12f)
+                else SurfaceTint.copy(alpha = 0.08f)
             )
             .border(
                 1.dp,
@@ -3753,7 +3784,7 @@ private fun PlaybackSpeedAndLoopPanel(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -4565,7 +4596,7 @@ private fun UserPlaylistsPanel(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
+                                .background(SurfaceTint.copy(alpha = 0.06f))
                                 .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
                                 .clickable { selectedPlaylistId = playlist.id }
                                 .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -4836,7 +4867,7 @@ private fun EqualizerPresetSelector(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -4936,7 +4967,7 @@ private fun SpectrumVisualizer(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.045f))
+            .background(SurfaceTint.copy(alpha = 0.045f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -5016,7 +5047,7 @@ private fun Equalizer10BandCard(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .background(SurfaceTint.copy(alpha = 0.08f))
                     .clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onReset()
@@ -5056,7 +5087,7 @@ private fun Equalizer10BandCard(
                         colors = SliderDefaults.colors(
                             thumbColor = TextPrimary,
                             activeTrackColor = SoftAccent,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                            inactiveTrackColor = TrackInactive
                         )
                     )
                     Text(
@@ -5086,7 +5117,7 @@ private fun ReplayGainModeSelector(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -5134,7 +5165,7 @@ private fun DspGainControlBar(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -5164,7 +5195,7 @@ private fun DspGainControlBar(
             colors = SliderDefaults.colors(
                 thumbColor = TextPrimary,
                 activeTrackColor = SoftAccent,
-                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                inactiveTrackColor = TrackInactive
             )
         )
         Text(
@@ -5194,7 +5225,7 @@ private fun StereoBalanceControlBar(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -5217,7 +5248,7 @@ private fun StereoBalanceControlBar(
             colors = SliderDefaults.colors(
                 thumbColor = TextPrimary,
                 activeTrackColor = SoftAccent,
-                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                inactiveTrackColor = TrackInactive
             )
         )
         Text("R", color = TextSecondary, fontSize = 11.sp)
@@ -5242,7 +5273,7 @@ private fun CrossfadeControlBar(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
@@ -5268,7 +5299,7 @@ private fun CrossfadeControlBar(
             colors = SliderDefaults.colors(
                 thumbColor = TextPrimary,
                 activeTrackColor = SoftAccent,
-                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                inactiveTrackColor = TrackInactive,
                 disabledThumbColor = TextSecondary,
                 disabledActiveTrackColor = TextSecondary.copy(alpha = 0.5f)
             )
@@ -5294,7 +5325,7 @@ private fun PlayerBackupSettingsPanel(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -5338,6 +5369,88 @@ private fun PlayerBackupSettingsPanel(
 }
 
 @Composable
+private fun AppearanceSwatchDot(mode: AppearanceMode, size: Dp = 22.dp) {
+    val (bgColor, borderColor) = when (mode) {
+        AppearanceMode.PEARL_WHITE -> Color(0xFFFAF8F5) to Color(0xFFC8102E)
+        AppearanceMode.AURA_DARK -> Color(0xFF0A0B0E) to Color(0xFFA7B8D9)
+        AppearanceMode.OLED_BLACK -> Color.Black to Color(0xFFFFB300)
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(2.dp, borderColor, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (mode == AppearanceMode.PEARL_WHITE) {
+            Box(
+                modifier = Modifier
+                    .size(size * 0.38f)
+                    .clip(CircleShape)
+                    .background(Color(0xFFD4AF37))
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeSelectorOptions(
+    appearanceMode: AppearanceMode,
+    onAppearanceModeChange: (AppearanceMode) -> Unit
+) {
+    AppearanceMode.values().forEach { mode ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onAppearanceModeChange(mode) }
+                .padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RadioButton(
+                selected = appearanceMode == mode,
+                onClick = { onAppearanceModeChange(mode) }
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(mode.title, color = TextPrimary, fontSize = 14.sp)
+                Text(mode.description, color = TextSecondary, fontSize = 11.sp)
+            }
+            Box(modifier = Modifier.padding(end = 8.dp)) {
+                AppearanceSwatchDot(mode = mode, size = 22.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSelectorCard(
+    appearanceMode: AppearanceMode,
+    onAppearanceModeChange: (AppearanceMode) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardGlassEnd)
+            .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Tema en vivo",
+            color = TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        ThemeSelectorOptions(
+            appearanceMode = appearanceMode,
+            onAppearanceModeChange = onAppearanceModeChange
+        )
+    }
+}
+
+@Composable
 private fun AppearanceSettingsPanel(
     appearanceMode: AppearanceMode,
     albumViewMode: AlbumViewMode,
@@ -5359,39 +5472,11 @@ private fun AppearanceSettingsPanel(
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold
         )
-        Text("Tema", color = TextSecondary, fontSize = 13.sp)
-        AppearanceMode.values().forEach { mode ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onAppearanceModeChange(mode) }
-                    .padding(vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(
-                    selected = appearanceMode == mode,
-                    onClick = { onAppearanceModeChange(mode) }
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(mode.title, color = TextPrimary, fontSize = 14.sp)
-                    Text(mode.description, color = TextSecondary, fontSize = 11.sp)
-                }
-                val swatch = when (mode) {
-                    AppearanceMode.AURA_DARK -> Color(0xFF0A0B0E)
-                    AppearanceMode.OLED_BLACK -> Color.Black
-                    AppearanceMode.PEARL_WHITE -> Color(0xFFFAFAFC)
-                }
-                Box(
-                    modifier = Modifier
-                        .padding(end = 8.dp)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(swatch)
-                        .border(1.dp, SubtleBorder, CircleShape)
-                )
-            }
-        }
+        Text("Tema en vivo", color = TextSecondary, fontSize = 13.sp)
+        ThemeSelectorOptions(
+            appearanceMode = appearanceMode,
+            onAppearanceModeChange = onAppearanceModeChange
+        )
         HorizontalDivider(color = SubtleBorder)
         Text("Vista de álbumes", color = TextSecondary, fontSize = 13.sp)
         AlbumViewMode.values().forEach { mode ->
@@ -5629,7 +5714,7 @@ private fun CollapsedHomeWithPillPlayer(
                     Text("Cancelar")
                 }
             },
-            containerColor = Color(0xFF17191F),
+            containerColor = CardGlassEnd,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary
         )
@@ -5740,7 +5825,7 @@ private fun CollapsedHomeWithPillPlayer(
                     .weight(1f)
                     .height(40.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .background(SurfaceTint.copy(alpha = 0.08f))
                     .clickable { showSearchBar = !showSearchBar }
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -5770,7 +5855,7 @@ private fun CollapsedHomeWithPillPlayer(
                 DropdownMenu(
                     expanded = showTopMenu,
                     onDismissRequest = { showTopMenu = false },
-                    modifier = Modifier.background(Color(0xFF1A1D26))
+                    modifier = Modifier.background(CardGlassEnd)
                 ) {
                     DropdownMenuItem(
                         text = { Text("Reescanear ahora", color = TextPrimary) },
@@ -5800,6 +5885,43 @@ private fun CollapsedHomeWithPillPlayer(
                             onCycleSortOrder()
                         }
                     )
+                    HorizontalDivider(color = SubtleBorder)
+                    Text(
+                        text = "Tema rápido",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                    AppearanceMode.values().forEach { mode ->
+                        val isSelected = appearanceMode == mode
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = mode.title,
+                                    color = if (isSelected) SoftAccent else TextPrimary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            leadingIcon = {
+                                AppearanceSwatchDot(mode = mode, size = 18.dp)
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Tema activo",
+                                        tint = SoftAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                showTopMenu = false
+                                onAppearanceModeChange(mode)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -5855,7 +5977,7 @@ private fun CollapsedHomeWithPillPlayer(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(SurfaceTint.copy(alpha = 0.08f))
                             .clickable { onClearCategoryFilter() }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -5890,7 +6012,10 @@ private fun CollapsedHomeWithPillPlayer(
 
             if (activeSection == LibrarySection.AUDIO_STUDIO) {
                 Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 100.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SpectrumVisualizer(
@@ -5928,11 +6053,15 @@ private fun CollapsedHomeWithPillPlayer(
                         disabledForAlbumGapless = continuousAlbumNext,
                         onSecondsChange = onCrossfadeSecondsChange
                     )
+                    ThemeSelectorCard(
+                        appearanceMode = appearanceMode,
+                        onAppearanceModeChange = onAppearanceModeChange
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
+                            .background(SurfaceTint.copy(alpha = 0.05f))
                             .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -6011,7 +6140,7 @@ private fun CollapsedHomeWithPillPlayer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.05f))
+                                .background(SurfaceTint.copy(alpha = 0.05f))
                                 .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -6063,7 +6192,7 @@ private fun CollapsedHomeWithPillPlayer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
+                                .background(SurfaceTint.copy(alpha = 0.06f))
                                 .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
                                 .clickable(enabled = permitted) {
                                     onSelectCategoryFilter(LibrarySection.FOLDERS, folderName)
@@ -6155,7 +6284,7 @@ private fun CollapsedHomeWithPillPlayer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.05f))
+                                    .background(SurfaceTint.copy(alpha = 0.05f))
                                     .clickable { onSelectCategoryFilter(activeSection, cat.name) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -6164,7 +6293,7 @@ private fun CollapsedHomeWithPillPlayer(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.White.copy(alpha = 0.08f)),
+                                        .background(SurfaceTint.copy(alpha = 0.08f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (firstArt != null) {
@@ -6303,8 +6432,8 @@ private fun CollapsedHomeWithPillPlayer(
                                         .size(50.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
-                                            if (isCurrent) Color.White.copy(alpha = 0.14f)
-                                            else Color.White.copy(alpha = 0.06f)
+                                            if (isCurrent) SurfaceTint.copy(alpha = 0.14f)
+                                            else SurfaceTint.copy(alpha = 0.06f)
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -6452,7 +6581,7 @@ private fun RowScope.AlbumCategoryGridCard(
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SurfaceTint.copy(alpha = 0.05f))
             .clickable(onClick = onClick)
             .padding(10.dp)
     ) {
@@ -6461,7 +6590,7 @@ private fun RowScope.AlbumCategoryGridCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(SurfaceTint.copy(alpha = 0.08f)),
             contentAlignment = Alignment.Center
         ) {
             if (artwork != null) {
@@ -6572,7 +6701,7 @@ private fun SwayFloatingPillMiniPlayer(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(Color.Black.copy(alpha = 0.32f))
+                .background(CardGlassEnd.copy(alpha = 0.94f))
         )
         Row(
             modifier = Modifier
@@ -6963,7 +7092,7 @@ private fun hasReadPermission(context: Context, uri: Uri): Boolean {
     }
 }
 
-private fun loadSavedFolderUris(context: Context): List<Uri> {
+internal fun loadSavedFolderUris(context: Context): List<Uri> {
     val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
     val raw = prefs.getStringSet("allowed_folder_uris", emptySet()).orEmpty()
     return raw.mapNotNull { str -> runCatching { Uri.parse(str) }.getOrNull() }
@@ -6974,7 +7103,7 @@ private fun saveFolderUris(context: Context, uris: List<Uri>) {
     prefs.edit().putStringSet("allowed_folder_uris", uris.map { it.toString() }.toSet()).apply()
 }
 
-private fun loadAllowExternalStorage(context: Context): Boolean {
+internal fun loadAllowExternalStorage(context: Context): Boolean {
     val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
     return prefs.getBoolean("allow_external_storage", true)
 }
@@ -7259,7 +7388,7 @@ private suspend fun scanAllowedFolders(
     }
 }
 
-private fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: String): TrackMetadata {
+internal fun extractTrackMetadata(context: Context, uri: Uri, fallbackName: String): TrackMetadata {
     val fallbackTitle = fallbackName.substringBeforeLast('.').ifBlank { fallbackName }
     val retriever = MediaMetadataRetriever()
     return try {
@@ -7346,7 +7475,7 @@ private fun rememberTrackArtwork(
     return art
 }
 
-private fun artworkFileFor(context: Context, uri: Uri, persistent: Boolean = false): File {
+internal fun artworkFileFor(context: Context, uri: Uri, persistent: Boolean = false): File {
     val digest = MessageDigest.getInstance("MD5").digest(uri.toString().toByteArray())
     val name = digest.joinToString("") { "%02x".format(it) }
     val baseDir = if (persistent) context.filesDir else context.cacheDir
@@ -7510,7 +7639,7 @@ private fun persistTrackMetadataEdit(
     return MetadataEditResult(sourceWrite, artwork)
 }
 
-private fun loadArtworkFromDisk(context: Context, uri: Uri, maxDim: Int = 512): ImageBitmap? {
+internal fun loadArtworkFromDisk(context: Context, uri: Uri, maxDim: Int = 512): ImageBitmap? {
     return try {
         val file = artworkFileFor(context, uri, persistent = true)
             .takeIf { it.exists() }
@@ -7711,7 +7840,7 @@ private fun invalidatePreloadedTrack() {
     }
 }
 
-private fun preloadNextFromPlaybackState(
+internal fun preloadNextFromPlaybackState(
     context: Context,
     requestGeneration: Long = preloadRequestGeneration.incrementAndGet()
 ): Boolean {
@@ -7741,7 +7870,7 @@ private fun clearPreloadedIfCurrent(requestGeneration: Long) {
     }
 }
 
-private fun loadTrackInRust(context: Context, track: LibraryTrack): Boolean =
+internal fun loadTrackInRust(context: Context, track: LibraryTrack): Boolean =
     synchronized(preloadOperationLock) {
         preloadRequestGeneration.incrementAndGet()
         if (!AudioBridge.isNativeLibraryLoaded() || !AudioBridge.nativeInit()) {
@@ -7768,20 +7897,20 @@ private fun loadTrackInRust(context: Context, track: LibraryTrack): Boolean =
         }
     }
 
-private data class PlaybackMetadata(
+internal data class PlaybackMetadata(
     val title: String,
     val artist: String,
     val durationMs: Long
 )
 
-private data class NotifAssets(
+internal data class NotifAssets(
     val title: String,
     val artist: String,
     val artwork: Bitmap?,
     val blurred: Bitmap?
 )
 
-private fun nextQueueIndex(
+internal fun nextQueueIndex(
     queueSize: Int,
     currentIndex: Int,
     repeatMode: Int,
@@ -7798,7 +7927,7 @@ private fun nextQueueIndex(
     return if (repeatMode == 1) 0 else null
 }
 
-private object PlaybackCommandBus {
+internal object PlaybackCommandBus {
     @Volatile
     var onPlay: (() -> Unit)? = null
 
@@ -7825,1184 +7954,14 @@ private object PlaybackCommandBus {
 
     @Volatile
     var onExternalQueueChanged: ((List<LibraryTrack>) -> Unit)? = null
-}
 
-class AuraPlaybackService : MediaBrowserServiceCompat() {
-
-    private var mediaSession: MediaSessionCompat? = null
-    private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var libraryUpdatesJob: Job? = null
-    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus = false
-    private var headsetTapCount = 0
-    private var headsetTapRunnable: Runnable? = null
-    private var focusRampRunnable: Runnable? = null
-    private var lastStateSaveMs = 0L
-    private var lastAdvanceMs = 0L
     @Volatile
-    private var advanceInProgress = false
-    private var lastKnownUri: String? = null
-    private var lastNotifKey: String? = null
-    private var isForeground: Boolean = false
-    private var lastProgressPostMs = 0L
-    private var cachedArtworkUri: String? = null
-    private var cachedArtwork: Bitmap? = null
-    private var cachedRoundedUri: String? = null
-    private var cachedRounded: Bitmap? = null
-    private var cachedBlurUri: String? = null
-    private var cachedBlur: Bitmap? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private val becomingNoisyReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isCurrentlyPlaying()) {
-                handlePauseCommand()
-            }
-        }
-    }
-    private val audioDeviceCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            refreshActiveOutputMixerPreference(applicationContext)
-            refreshNotification()
-        }
+    var onExternalRepeatModeChanged: ((Int) -> Unit)? = null
 
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            refreshActiveOutputMixerPreference(applicationContext)
-            refreshNotification()
-        }
-    }
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        handleAudioFocusChange(change)
-    }
-    private val notificationManager by lazy {
-        getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-    }
+    @Volatile
+    var onExternalShuffleChanged: ((Boolean) -> Unit)? = null
 
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            try {
-                pollPlayback()
-            } catch (t: Throwable) {
-                recordServiceError(applicationContext, t)
-            }
-            handler.postDelayed(this, 500L)
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        serviceInstance = this
-        AuraPlaybackService.isRunning = true
-        BackgroundLibraryManager.loadCacheNow(applicationContext)
-        BackgroundLibraryManager.ensureLoaded(
-            applicationContext,
-            loadSavedFolderUris(applicationContext),
-            loadAllowExternalStorage(applicationContext)
-        )
-        libraryUpdatesJob = libraryScope.launch {
-            BackgroundLibraryManager.tracks.collect {
-                notifyBrowserChildren()
-            }
-        }
-        if (AudioBridge.isNativeLibraryLoaded()) {
-            AudioBridge.nativeSetCrossfadeSeconds(loadCrossfadeSeconds(applicationContext).toDouble())
-            AudioBridge.nativeSetReplayGainMode(loadReplayGainMode(applicationContext))
-        }
-        ContextCompat.registerReceiver(
-            this,
-            becomingNoisyReceiver,
-            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            ContextCompat.RECEIVER_EXPORTED
-        )
-        audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
-        createChannel()
-        audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setAcceptsDelayedFocusGain(false)
-            .setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener(audioFocusListener, handler)
-            .build()
-        mediaSession = MediaSessionCompat(this, "AuraPlayback").apply {
-            setFlags(
-                MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
-                    MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
-            )
-            setCallback(object : MediaSessionCompat.Callback() {
-                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
-                    @Suppress("DEPRECATION")
-                    val event = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
-                        ?: return super.onMediaButtonEvent(mediaButtonIntent)
-                    if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return true
-                    when (event.keyCode) {
-                        KeyEvent.KEYCODE_MEDIA_NEXT -> handleNextCommand()
-                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> handlePreviousCommand()
-                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                        KeyEvent.KEYCODE_HEADSETHOOK -> queueHeadsetTap()
-                        KeyEvent.KEYCODE_MEDIA_PLAY -> handlePlayCommand()
-                        KeyEvent.KEYCODE_MEDIA_PAUSE,
-                        KeyEvent.KEYCODE_MEDIA_STOP -> handlePauseCommand()
-                        else -> return super.onMediaButtonEvent(mediaButtonIntent)
-                    }
-                    return true
-                }
-
-                override fun onPlay() {
-                    try {
-                        handlePlayCommand()
-                    } catch (_: Exception) {
-                    }
-                }
-
-                override fun onPause() {
-                    try {
-                        handlePauseCommand()
-                    } catch (_: Exception) {
-                    }
-                }
-
-                override fun onSkipToNext() {
-                    try {
-                        handleNextCommand()
-                    } catch (_: Exception) {
-                    }
-                }
-
-                override fun onSkipToPrevious() {
-                    try {
-                        handlePreviousCommand()
-                    } catch (_: Exception) {
-                    }
-                }
-
-                override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
-                    if (mediaId.isNullOrBlank()) return
-                    ContextCompat.startForegroundService(
-                        applicationContext,
-                        Intent(applicationContext, AuraPlaybackService::class.java).apply {
-                            action = ACTION_BROWSER_PLAY
-                            putExtra(EXTRA_BROWSER_MEDIA_ID, mediaId)
-                        }
-                    )
-                }
-            })
-            isActive = true
-        }
-        setSessionToken(mediaSession!!.sessionToken)
-        handler.post(pollRunnable)
-    }
-
-    override fun onGetRoot(
-        clientPackageName: String,
-        clientUid: Int,
-        rootHints: Bundle?
-    ): BrowserRoot = BrowserRoot(BROWSER_ROOT_ID, null)
-
-    override fun onLoadChildren(
-        parentId: String,
-        result: Result<MutableList<MediaBrowserCompat.MediaItem>>
-    ) {
-        try {
-            result.sendResult(loadBrowserChildren(parentId).toMutableList())
-        } catch (error: Exception) {
-            android.util.Log.e("AuraAuto", "No se pudo cargar el contenido multimedia: $parentId", error)
-            result.sendError(Bundle().apply { putString("error", error.message ?: "Error de biblioteca") })
-        }
-    }
-
-    private fun loadBrowserChildren(parentId: String): List<MediaBrowserCompat.MediaItem> {
-        val tracks = BackgroundLibraryManager.tracks.value
-        val tracksByUri = tracks.associateBy { it.uri.toString() }
-        return when {
-            parentId == BROWSER_ROOT_ID -> listOf(
-                browsableItem(BROWSER_SONGS_ID, "Todas las canciones", "Biblioteca completa"),
-                browsableItem(BROWSER_ALBUMS_ID, "Álbumes", "Álbumes de la biblioteca"),
-                browsableItem(BROWSER_PLAYLISTS_ID, "Playlists", "Tus listas de reproducción"),
-                browsableItem(BROWSER_FAVORITES_ID, "Favoritos", "Canciones favoritas")
-            )
-            parentId == BROWSER_SONGS_ID -> tracks.map(::playableTrackItem)
-            parentId == BROWSER_ALBUMS_ID -> tracks
-                .groupBy { it.album.ifBlank { "Álbum desconocido" } }
-                .toSortedMap(String.CASE_INSENSITIVE_ORDER)
-                .map { (album, albumTracks) ->
-                    browsableItem(
-                        albumBrowserId(album),
-                        album,
-                        "${albumTracks.size} canciones",
-                        albumTracks.firstOrNull()?.artwork
-                    )
-                }
-            parentId == BROWSER_PLAYLISTS_ID -> loadUserPlaylists(applicationContext)
-                .map { playlist ->
-                    browsableItem(
-                        playlistBrowserId(playlist.id),
-                        playlist.name,
-                        "${playlist.trackUris.size} canciones"
-                    )
-                }
-            parentId == BROWSER_FAVORITES_ID -> {
-                val favorites = loadFavoriteUris(applicationContext)
-                tracks.filter { it.uri.toString() in favorites }.map(::playableTrackItem)
-            }
-            parentId.startsWith(BROWSER_ALBUM_PREFIX) -> {
-                val album = Uri.decode(parentId.removePrefix(BROWSER_ALBUM_PREFIX))
-                tracks.filter {
-                    it.album.ifBlank { "Álbum desconocido" }.equals(album, ignoreCase = true)
-                }.map(::playableTrackItem)
-            }
-            parentId.startsWith(BROWSER_PLAYLIST_PREFIX) -> {
-                val playlistId = Uri.decode(parentId.removePrefix(BROWSER_PLAYLIST_PREFIX))
-                val playlist = loadUserPlaylists(applicationContext).firstOrNull { it.id == playlistId }
-                playlist?.trackUris.orEmpty().mapNotNull(tracksByUri::get).map(::playableTrackItem)
-            }
-            else -> emptyList()
-        }
-    }
-
-    private fun browsableItem(
-        mediaId: String,
-        title: String,
-        subtitle: String,
-        artwork: ImageBitmap? = null
-    ): MediaBrowserCompat.MediaItem {
-        val description = MediaDescriptionCompat.Builder()
-            .setMediaId(mediaId)
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .apply { artwork?.let { setIconBitmap(it.asAndroidBitmap()) } }
-            .build()
-        return MediaBrowserCompat.MediaItem(
-            description,
-            MediaBrowserCompat.MediaItem.FLAG_BROWSABLE
-        )
-    }
-
-    private fun playableTrackItem(track: LibraryTrack): MediaBrowserCompat.MediaItem {
-        val subtitle = listOf(track.artist, track.album)
-            .filter { it.isNotBlank() }
-            .joinToString(" • ")
-        val description = MediaDescriptionCompat.Builder()
-            .setMediaId(trackBrowserId(track.uri.toString()))
-            .setTitle(track.title.ifBlank { track.fileName })
-            .setSubtitle(subtitle)
-            .apply { track.artwork?.let { setIconBitmap(it.asAndroidBitmap()) } }
-            .build()
-        return MediaBrowserCompat.MediaItem(
-            description,
-            MediaBrowserCompat.MediaItem.FLAG_PLAYABLE
-        )
-    }
-
-    private fun playFromBrowser(mediaId: String?) {
-        if (mediaId.isNullOrBlank()) return
-        val tracks = BackgroundLibraryManager.tracks.value
-        val byUri = tracks.associateBy { it.uri.toString() }
-        val selected = when {
-            mediaId == BROWSER_SONGS_ID -> tracks
-            mediaId == BROWSER_FAVORITES_ID -> {
-                val favorites = loadFavoriteUris(applicationContext)
-                tracks.filter { it.uri.toString() in favorites }
-            }
-            mediaId.startsWith(BROWSER_ALBUM_PREFIX) -> {
-                val album = Uri.decode(mediaId.removePrefix(BROWSER_ALBUM_PREFIX))
-                tracks.filter {
-                    it.album.ifBlank { "Álbum desconocido" }.equals(album, ignoreCase = true)
-                }
-            }
-            mediaId.startsWith(BROWSER_PLAYLIST_PREFIX) -> {
-                val playlistId = Uri.decode(mediaId.removePrefix(BROWSER_PLAYLIST_PREFIX))
-                val playlist = loadUserPlaylists(applicationContext).firstOrNull { it.id == playlistId }
-                playlist?.trackUris.orEmpty().mapNotNull(byUri::get)
-            }
-            mediaId.startsWith(BROWSER_TRACK_PREFIX) -> {
-                val uri = Uri.decode(mediaId.removePrefix(BROWSER_TRACK_PREFIX))
-                listOfNotNull(byUri[uri])
-            }
-            else -> emptyList()
-        }
-        if (selected.isEmpty()) {
-            android.util.Log.w("AuraAuto", "No hay pistas disponibles para reproducir: $mediaId")
-            return
-        }
-        PlaybackStateHolder.queueUris = selected.map { it.uri.toString() }
-        PlaybackStateHolder.index = -1
-        PlaybackStateHolder.repeatMode = 0
-        PlaybackStateHolder.shuffle = false
-        savePlaybackState(applicationContext)
-        lastAdvanceMs = 0L
-        advanceTrack(1, requestedIndex = 0)
-    }
-
-    private fun notifyBrowserChildren() {
-        notifyChildrenChanged(BROWSER_ROOT_ID)
-        notifyChildrenChanged(BROWSER_SONGS_ID)
-        notifyChildrenChanged(BROWSER_ALBUMS_ID)
-        notifyChildrenChanged(BROWSER_PLAYLISTS_ID)
-        notifyChildrenChanged(BROWSER_FAVORITES_ID)
-        BackgroundLibraryManager.tracks.value
-            .map { it.album.ifBlank { "Álbum desconocido" } }
-            .distinct()
-            .forEach { notifyChildrenChanged(albumBrowserId(it)) }
-        loadUserPlaylists(applicationContext)
-            .forEach { notifyChildrenChanged(playlistBrowserId(it.id)) }
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        try {
-            if (intent?.action == ACTION_REFRESH) {
-                cachedArtworkUri = null
-                cachedArtwork = null
-                cachedRoundedUri = null
-                cachedRounded = null
-                cachedBlurUri = null
-                cachedBlur = null
-                lastNotifKey = null
-            }
-            when (intent?.action) {
-                ACTION_TOGGLE -> handleToggleCommand()
-                ACTION_NEXT -> handleNextCommand()
-                ACTION_PREVIOUS -> handlePreviousCommand()
-                ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
-                ACTION_BROWSER_PLAY -> playFromBrowser(intent?.getStringExtra(EXTRA_BROWSER_MEDIA_ID))
-                else -> Unit
-            }
-            if (PlaybackStateHolder.wasPlaying) requestPlaybackAudioFocus()
-            if (isForeground) {
-                refreshNotification()
-            } else {
-                startForegroundCompat()
-            }
-        } catch (t: Throwable) {
-            recordServiceError(applicationContext, t)
-            try {
-                createChannel()
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIF_ID,
-                    minimalNotification(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                )
-            } catch (_: Throwable) {
-            }
-        }
-        return START_STICKY
-    }
-
-    override fun onDestroy() {
-        handler.removeCallbacks(pollRunnable)
-        headsetTapRunnable?.let(handler::removeCallbacks)
-        focusRampRunnable?.let(handler::removeCallbacks)
-        libraryUpdatesJob?.cancel()
-        libraryScope.cancel()
-        unregisterReceiver(becomingNoisyReceiver)
-        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        audioFocusRequest = null
-        hasAudioFocus = false
-        isForeground = false
-        mediaSession?.isActive = false
-        mediaSession?.release()
-        mediaSession = null
-        if (serviceInstance === this) serviceInstance = null
-        AuraPlaybackService.isRunning = false
-        super.onDestroy()
-    }
-
-    private fun isCurrentlyPlaying(): Boolean =
-        PlaybackCommandBus.isPlayingProvider?.invoke() ?: PlaybackStateHolder.wasPlaying
-
-    private fun requestPlaybackAudioFocus() {
-        val request = audioFocusRequest ?: return
-        hasAudioFocus = audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        if (hasAudioFocus) {
-            PlaybackStateHolder.focusDuckMultiplier = 1f
-            applyPlaybackOutputGain()
-        }
-    }
-
-    private fun abandonPlaybackAudioFocus() {
-        val request = audioFocusRequest ?: return
-        if (hasAudioFocus) audioManager.abandonAudioFocusRequest(request)
-        hasAudioFocus = false
-    }
-
-    private fun handleAudioFocusChange(change: Int) {
-        when (change) {
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
-                rampFocusDuck(1f)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> rampFocusDuck(0.20f)
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> rampFocusDuck(0.12f)
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
-                rampFocusDuck(0f, pauseWhenComplete = true)
-            }
-        }
-    }
-
-    private fun rampFocusDuck(target: Float, pauseWhenComplete: Boolean = false) {
-        focusRampRunnable?.let(handler::removeCallbacks)
-        val start = PlaybackStateHolder.focusDuckMultiplier
-        val steps = 8
-        var step = 0
-        val ramp = object : Runnable {
-            override fun run() {
-                step += 1
-                val fraction = step.toFloat() / steps
-                PlaybackStateHolder.focusDuckMultiplier = start + (target - start) * fraction
-                applyPlaybackOutputGain()
-                if (step < steps) {
-                    handler.postDelayed(this, 25L)
-                } else {
-                    focusRampRunnable = null
-                    if (pauseWhenComplete) handlePauseCommand()
-                }
-            }
-        }
-        focusRampRunnable = ramp
-        handler.post(ramp)
-    }
-
-    private fun queueHeadsetTap() {
-        headsetTapCount += 1
-        headsetTapRunnable?.let(handler::removeCallbacks)
-        val pending = Runnable {
-            when (headsetTapCount) {
-                1 -> handleToggleCommand()
-                2 -> handleNextCommand()
-                else -> handlePreviousCommand()
-            }
-            headsetTapCount = 0
-            headsetTapRunnable = null
-        }
-        headsetTapRunnable = pending
-        handler.postDelayed(pending, HEADSET_MULTI_TAP_TIMEOUT_MS)
-    }
-
-    private fun recordPlayedTrack(uri: String) {
-        val updated = recordTrackPlay(applicationContext, uri)
-        if (updated == null) {
-            android.util.Log.e("AuraPlaybackStats", "No se pudo registrar la reproducción de $uri")
-            return
-        }
-        handler.post { PlaybackCommandBus.onPlaybackStatsChanged?.invoke(updated) }
-    }
-
-    private fun nativePositionSeconds(): Double = try {
-        AudioBridge.nativeGetPositionSeconds()
-    } catch (_: Throwable) {
-        0.0
-    }
-
-    private fun nativeDurationSeconds(): Double = try {
-        AudioBridge.nativeGetDurationSeconds()
-    } catch (_: Throwable) {
-        0.0
-    }
-
-    private fun handleToggleCommand() {
-        if (isCurrentlyPlaying()) handlePauseCommand() else handlePlayCommand()
-    }
-
-    private fun handleSeekCommand(fraction: Float) {
-        if (fraction < 0f) return
-        val dur = nativeDurationSeconds()
-        if (dur <= 0.0) return
-        val target = (fraction.toDouble() * dur)
-            .coerceIn(0.0, (dur - 0.05).coerceAtLeast(0.0))
-        try {
-            AudioBridge.nativeSeekToSeconds(target)
-        } catch (_: Throwable) {
-        }
-        PlaybackStateHolder.elapsed = target
-        postProgressNotification()
-    }
-
-    private fun postProgressNotification() {
-        Thread {
-            try {
-                val assets = currentNotificationInfo()
-                refreshCompactWidget(assets, isCurrentlyPlaying())
-                notificationManager.notify(
-                    NOTIF_ID,
-                    buildNotification(
-                        assets.title,
-                        assets.artist,
-                        isCurrentlyPlaying(),
-                        assets.artwork,
-                        assets.blurred,
-                        (nativePositionSeconds() * 1000).toLong(),
-                        (nativeDurationSeconds() * 1000).toLong()
-                    )
-                )
-            } catch (t: Throwable) {
-                recordServiceError(applicationContext, t)
-            }
-        }.start()
-    }
-
-    private fun handlePlayCommand() {
-        requestPlaybackAudioFocus()
-        val bus = PlaybackCommandBus
-        if (bus.onPlay != null) {
-            bus.onPlay?.invoke()
-        } else {
-            PlaybackStateHolder.wasPlaying = true
-            try {
-                AudioBridge.nativePlay()
-            } catch (_: Throwable) {
-            }
-            savePlaybackState(applicationContext)
-        }
-        refreshNotification()
-    }
-
-    private fun handlePauseCommand() {
-        val bus = PlaybackCommandBus
-        if (bus.onPause != null) {
-            bus.onPause?.invoke()
-        } else {
-            PlaybackStateHolder.wasPlaying = false
-            try {
-                AudioBridge.nativePause()
-            } catch (_: Throwable) {
-            }
-            savePlaybackState(applicationContext)
-        }
-        refreshNotification()
-    }
-
-    private fun handleNextCommand() {
-        val next = PlaybackCommandBus.onNext
-        if (next != null) next() else advanceTrack(1)
-        refreshNotification()
-    }
-
-    private fun handlePreviousCommand() {
-        val previous = PlaybackCommandBus.onPrevious
-        if (previous != null) {
-            previous()
-        } else if (PlaybackStateHolder.elapsed > 3.0) {
-            try {
-                AudioBridge.nativeSeekToSeconds(0.0)
-            } catch (_: Throwable) {
-            }
-            PlaybackStateHolder.elapsed = 0.0
-        } else {
-            advanceTrack(-1)
-        }
-        refreshNotification()
-    }
-
-    private fun advanceTrack(delta: Int, requestedIndex: Int? = null) {
-        if (advanceInProgress || System.currentTimeMillis() - lastAdvanceMs < 1500L) return
-        lastAdvanceMs = System.currentTimeMillis()
-        val uris = PlaybackStateHolder.queueUris
-        if (uris.isEmpty()) return
-        advanceInProgress = true
-        var idx = requestedIndex ?: PlaybackStateHolder.index + delta
-        if (idx !in uris.indices) idx = 0
-        val appContext = applicationContext
-        Thread {
-            try {
-            val byUri = BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }
-            val track = uris.getOrNull(idx)?.let { byUri[it] }
-            var loaded = false
-            if (track != null) {
-                loaded = loadTrackInRust(appContext, track)
-            }
-            if (loaded) {
-                PlaybackStateHolder.index = idx
-                PlaybackStateHolder.elapsed = 0.0
-                PlaybackStateHolder.wasPlaying = true
-                track?.uri?.toString()?.let(::recordPlayedTrack)
-                PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
-                AudioBridge.nativeSetCurrentQueueIndex(idx)
-                applyPlaybackOutputGain()
-                preloadNextFromPlaybackState(appContext)
-                try {
-                    AudioBridge.nativePlay()
-                } catch (_: Throwable) {
-                }
-                val queueTracks = uris.mapNotNull(byUri::get)
-                handler.post {
-                    PlaybackCommandBus.onExternalQueueChanged?.invoke(queueTracks)
-                }
-            } else {
-                PlaybackStateHolder.wasPlaying = false
-                try {
-                    AudioBridge.nativePause()
-                } catch (_: Throwable) {
-                }
-                val detail = try {
-                    AudioBridge.nativeGetLastError().takeIf { it.isNotBlank() }
-                } catch (_: Throwable) {
-                    null
-                } ?: "No se pudo abrir o decodificar la siguiente pista."
-                handler.post {
-                    PlaybackCommandBus.onPause?.invoke()
-                    android.widget.Toast.makeText(
-                        applicationContext,
-                        "No se pudo cambiar de pista: ${detail.take(180)}",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-            savePlaybackState(appContext)
-            handler.post { refreshNotification() }
-        } catch (t: Throwable) {
-            recordServiceError(appContext, t)
-        } finally {
-            advanceInProgress = false
-        }
-        }.start()
-    }
-
-    private fun pollPlayback() {
-        val playing = isCurrentlyPlaying()
-        if (playing && !hasAudioFocus) {
-            requestPlaybackAudioFocus()
-        } else if (!playing && hasAudioFocus) {
-            abandonPlaybackAudioFocus()
-        }
-        val generation = AudioBridge.nativeGetTrackGeneration()
-        val timerExpired = PlaybackStateHolder.sleepTimerDeadlineMs > 0L &&
-            System.currentTimeMillis() >= PlaybackStateHolder.sleepTimerDeadlineMs
-        val endOfTrackReached = PlaybackStateHolder.sleepTimerEndOfTrack &&
-            (generation > PlaybackStateHolder.sleepTimerTrackGeneration ||
-                (playing && AudioBridge.nativeIsTrackFinished()))
-        if (timerExpired || endOfTrackReached) {
-            beginSleepTimerFade(applicationContext)
-        }
-        val changedIndex = consumeNativeTrackChange(
-            generation,
-            AudioBridge.nativeGetCurrentQueueIndex()
-        )
-        if (changedIndex != null) {
-            PlaybackStateHolder.elapsed = 0.0
-            PlaybackStateHolder.duration = nativeDurationSeconds()
-            val onTrackChanged = PlaybackCommandBus.onNativeTrackChanged
-            if (onTrackChanged != null) {
-                onTrackChanged(changedIndex)
-            } else {
-                PlaybackStateHolder.queueUris.getOrNull(changedIndex)?.let(::recordPlayedTrack)
-                val requestGeneration = preloadRequestGeneration.incrementAndGet()
-                Thread {
-                    preloadNextFromPlaybackState(applicationContext, requestGeneration)
-                }.start()
-                savePlaybackState(applicationContext)
-            }
-            refreshNotification()
-        }
-        refreshActiveOutputMixerPreference(applicationContext)
-        val pos = nativePositionSeconds()
-        val dur = nativeDurationSeconds()
-        PlaybackStateHolder.elapsed = pos
-        PlaybackStateHolder.duration = dur
-        if (
-            playing &&
-            AudioBridge.nativeIsTrackFinished() &&
-            !PlaybackStateHolder.sleepTimerFading &&
-            PlaybackCommandBus.onNext == null
-        ) {
-            val decodeError = AudioBridge.nativeGetLastError()
-            if (decodeError.isNotBlank()) {
-                PlaybackStateHolder.wasPlaying = false
-                AudioBridge.nativePause()
-                android.widget.Toast.makeText(
-                    applicationContext,
-                    "Error de reproducción: ${decodeError.take(180)}",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-                refreshNotification()
-            } else if (PlaybackStateHolder.queueUris.isNotEmpty()) {
-                val nextIndex = nextQueueIndex(
-                    PlaybackStateHolder.queueUris.size,
-                    PlaybackStateHolder.index,
-                    PlaybackStateHolder.repeatMode,
-                    PlaybackStateHolder.shuffle
-                )
-                if (nextIndex != null) {
-                    advanceTrack(1, nextIndex)
-                } else {
-                    PlaybackStateHolder.wasPlaying = false
-                    AudioBridge.nativePause()
-                    refreshNotification()
-                }
-            } else {
-                PlaybackStateHolder.wasPlaying = false
-                AudioBridge.nativePause()
-                refreshNotification()
-            }
-        }
-        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
-        if (uri != lastKnownUri) {
-            lastKnownUri = uri
-            refreshNotification()
-        }
-        val now = System.currentTimeMillis()
-        if (playing && now - lastStateSaveMs >= 5000L) {
-            lastStateSaveMs = now
-            savePlaybackState(applicationContext)
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && playing && now - lastProgressPostMs >= 1000L) {
-            lastProgressPostMs = now
-            postProgressNotification()
-        }
-        updateSessionState(playing, pos, dur)
-    }
-
-    private fun updateSessionState(playing: Boolean, positionSeconds: Double, durationSeconds: Double) {
-        val session = mediaSession ?: return
-        val state = PlaybackStateCompat.Builder()
-            .setActions(
-                PlaybackStateCompat.ACTION_PLAY or
-                    PlaybackStateCompat.ACTION_PAUSE or
-                    PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                    PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                    PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackStateCompat.ACTION_SEEK_TO or
-                    PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
-                    PlaybackStateCompat.ACTION_PREPARE_FROM_MEDIA_ID
-            )
-            .setState(
-                if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                (positionSeconds * 1000).toLong(),
-                if (playing) 1f else 0f
-            )
-            .build()
-        session.setPlaybackState(state)
-    }
-
-    private fun currentTrack(): LibraryTrack? {
-        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index) ?: return null
-        return BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }[uri]
-    }
-
-    private fun currentNotificationInfo(): NotifAssets {
-        val track = currentTrack()
-        val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
-        val title = busMeta?.title?.takeIf { it.isNotBlank() } ?: track?.title ?: "Aura Ultra Player"
-        val artist = busMeta?.artist ?: track?.artist ?: ""
-        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
-        val artwork = if (uri != null && uri == cachedArtworkUri) {
-            cachedArtwork
-        } else {
-            val bmp = track?.let {
-                (loadArtworkFromDisk(applicationContext, it.uri, 512)
-                    ?: loadArtworkFromDisk(applicationContext, it.sourceUri, 512))
-                    ?.asAndroidBitmap()
-            }
-            cachedArtworkUri = uri
-            cachedArtwork = bmp
-            cachedRoundedUri = null
-            cachedRounded = null
-            bmp
-        }
-        val rounded = if (uri != null && uri == cachedRoundedUri) {
-            cachedRounded
-        } else {
-            val bmp = artwork?.let { src ->
-                roundedBitmap(scaleForNotification(src, 256), 71f)
-            }
-            cachedRoundedUri = uri
-            cachedRounded = bmp
-            bmp
-        }
-        val blurred = if (uri != null && uri == cachedBlurUri) {
-            cachedBlur
-        } else {
-            val bmp = artwork?.let { src -> blurredDarkBitmap(src) }
-            cachedBlurUri = uri
-            cachedBlur = bmp
-            bmp
-        }
-        return NotifAssets(title, artist, rounded, blurred)
-    }
-
-    private fun refreshCompactWidget(assets: NotifAssets, playing: Boolean) {
-        AuraCompactPlayerWidgetProvider.refresh(
-            this,
-            compactPlayerWidgetViews(this, assets.title, assets.artist, assets.artwork, playing)
-        )
-    }
-
-    private fun blurredDarkBitmap(src: Bitmap): Bitmap = try {
-        val tiny = Bitmap.createScaledBitmap(src, 16, 16, true)
-        val up = Bitmap.createScaledBitmap(tiny, 224, 224, true)
-        val out = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.drawBitmap(up, 0f, 0f, null)
-        canvas.drawColor(0xD90A0B0E.toInt())
-        roundedBitmap(out, 24f)
-    } catch (_: Exception) {
-        src
-    }
-
-    private fun scaleForNotification(src: Bitmap, maxDim: Int): Bitmap {
-        val w = src.width
-        val h = src.height
-        if (w <= maxDim && h <= maxDim) return src
-        val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
-        return Bitmap.createScaledBitmap(
-            src,
-            (w * scale).toInt().coerceAtLeast(1),
-            (h * scale).toInt().coerceAtLeast(1),
-            true
-        )
-    }
-
-    private fun roundedBitmap(src: Bitmap, radiusPx: Float): Bitmap = try {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        canvas.drawRoundRect(
-            RectF(0f, 0f, src.width.toFloat(), src.height.toFloat()),
-            radiusPx,
-            radiusPx,
-            paint
-        )
-        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(src, 0f, 0f, paint)
-        out
-    } catch (_: Exception) {
-        src
-    }
-
-    private fun dominantColor(bitmap: Bitmap): Int? = try {
-        val small = Bitmap.createScaledBitmap(bitmap, 10, 10, true)
-        var r = 0L
-        var g = 0L
-        var b = 0L
-        var n = 0L
-        for (y in 0 until 10) {
-            for (x in 0 until 10) {
-                val c = small.getPixel(x, y)
-                val cr = c shr 16 and 0xFF
-                val cg = c shr 8 and 0xFF
-                val cb = c and 0xFF
-                val mx = maxOf(cr, cg, cb)
-                val mn = minOf(cr, cg, cb)
-                if (mx - mn > 24 && mx > 60) {
-                    r += cr
-                    g += cg
-                    b += cb
-                    n++
-                }
-            }
-        }
-        if (n > 0) {
-            android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
-        } else null
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun lighten(color: Int, fraction: Float = 0.45f): Int = android.graphics.Color.rgb(
-        (android.graphics.Color.red(color) * (1f - fraction) + 255f * fraction).toInt(),
-        (android.graphics.Color.green(color) * (1f - fraction) + 255f * fraction).toInt(),
-        (android.graphics.Color.blue(color) * (1f - fraction) + 255f * fraction).toInt()
-    )
-
-    private fun formatTime(ms: Long): String {
-        if (ms <= 0) return "0:00"
-        val totalSeconds = ms / 1000
-        return String.format(Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
-    }
-
-    private fun refreshNotification() {
-        Thread {
-            try {
-                refreshNotificationBlocking()
-            } catch (t: Throwable) {
-                recordServiceError(applicationContext, t)
-            }
-        }.start()
-    }
-
-    private fun refreshNotificationBlocking() {
-        val session = mediaSession ?: return
-        try {
-        val playing = isCurrentlyPlaying()
-        val pos = nativePositionSeconds()
-        val dur = nativeDurationSeconds()
-        updateSessionState(playing, pos, dur)
-        val assets = currentNotificationInfo()
-        refreshCompactWidget(assets, playing)
-        val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
-        val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
-        val key = "${uri ?: "-"}|$playing|${assets.title}|${assets.artist}"
-        if (key == lastNotifKey) return
-        lastNotifKey = key
-        val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
-        session.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, uri.orEmpty())
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, assets.title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, assets.artist)
-                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentTrack()?.album.orEmpty())
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
-                .apply {
-                    assets.artwork?.let {
-                        putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
-                        putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it)
-                    }
-                }
-                .build()
-        )
-        try {
-            notificationManager.notify(
-                NOTIF_ID,
-                buildNotification(
-                    assets.title,
-                    assets.artist,
-                    playing,
-                    assets.artwork,
-                    assets.blurred,
-                    (pos * 1000).toLong(),
-                    durationMs
-                )
-            )
-        } catch (_: Throwable) {
-        }
-        } catch (t: Throwable) {
-            recordServiceError(applicationContext, t)
-        }
-    }
-
-    private fun buildNotification(
-        title: String,
-        artist: String,
-        playing: Boolean,
-        artwork: Bitmap?,
-        blurred: Bitmap?,
-        positionMs: Long = 0L,
-        durationMs: Long = 0L
-    ): Notification {
-        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val contentPi = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            pendingFlags
-        )
-        val prevPi = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, AuraPlaybackService::class.java).apply { action = ACTION_PREVIOUS },
-            pendingFlags
-        )
-        val togglePi = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, AuraPlaybackService::class.java).apply { action = ACTION_TOGGLE },
-            pendingFlags
-        )
-        val nextPi = PendingIntent.getService(
-            this,
-            3,
-            Intent(this, AuraPlaybackService::class.java).apply { action = ACTION_NEXT },
-            pendingFlags
-        )
-        val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(title)
-            .setContentText(artist)
-            .setContentIntent(contentPi)
-            .setOnlyAlertOnce(true)
-            .setOngoing(playing)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            builder.addAction(android.R.drawable.ic_media_previous, "Previous", prevPi)
-            builder.addAction(
-                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (playing) "Pause" else "Play",
-                togglePi
-            )
-            builder.addAction(android.R.drawable.ic_media_next, "Next", nextPi)
-            builder.setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(
-                        mediaSession?.sessionToken?.token as? android.media.session.MediaSession.Token
-                    )
-                    .setShowActionsInCompactView(0, 1, 2)
-            )
-        } else {
-            val rv = RemoteViews(packageName, R.layout.notification_media)
-            rv.setTextViewText(R.id.notif_title, title)
-            rv.setTextViewText(R.id.notif_artist, artist)
-            rv.setTextColor(R.id.notif_title, 0xFFF3F5F8.toInt())
-            rv.setTextColor(R.id.notif_artist, artwork?.let { lighten(dominantColor(it) ?: 0xFF98A0B0.toInt()) } ?: 0xFF98A0B0.toInt())
-            rv.setTextColor(R.id.notif_time_elapsed, 0xFF98A0B0.toInt())
-            rv.setTextColor(R.id.notif_time_total, 0xFF98A0B0.toInt())
-            if (blurred != null) {
-                rv.setViewVisibility(R.id.notif_bg, View.VISIBLE)
-                rv.setImageViewBitmap(R.id.notif_bg, blurred)
-            } else {
-                rv.setViewVisibility(R.id.notif_bg, View.GONE)
-            }
-            if (artwork != null) {
-                rv.setImageViewBitmap(R.id.notif_artwork, artwork)
-            } else {
-                rv.setImageViewResource(R.id.notif_artwork, android.R.drawable.sym_def_app_icon)
-            }
-            rv.setImageViewResource(
-                R.id.notif_toggle,
-                if (playing) R.drawable.notif_ic_pause else R.drawable.notif_ic_play
-            )
-            rv.setInt(R.id.notif_toggle, "setColorFilter", 0xFFFFD54A.toInt())
-            rv.setProgressBar(
-                R.id.notif_progress,
-                1000,
-                if (durationMs > 0) {
-                    ((positionMs * 1000L / durationMs).toInt()).coerceIn(0, 1000)
-                } else 0,
-                false
-            )
-            rv.setTextViewText(R.id.notif_time_elapsed, formatTime(positionMs))
-            rv.setTextViewText(R.id.notif_time_total, formatTime(durationMs))
-            rv.setOnClickPendingIntent(R.id.notif_prev, prevPi)
-            rv.setOnClickPendingIntent(R.id.notif_toggle, togglePi)
-            rv.setOnClickPendingIntent(R.id.notif_next, nextPi)
-            for (i in seekZoneIds.indices) {
-                rv.setOnClickPendingIntent(seekZoneIds[i], seekPendingIntents[i])
-            }
-            builder.setCustomContentView(rv)
-            builder.setCustomBigContentView(rv)
-        }
-        artwork?.let { builder.setLargeIcon(it) }
-        return builder.build()
-    }
-
-    private fun startForegroundCompat() {
-        ServiceCompat.startForeground(
-            this,
-            NOTIF_ID,
-            minimalNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        )
-        isForeground = true
-        lastNotifKey = null
-        refreshNotification()
-    }
-
-    private fun minimalNotification(): Notification {
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Aura Ultra Player")
-            .setOnlyAlertOnce(true)
-            .setOngoing(isCurrentlyPlaying())
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .build()
-    }
-
-    private fun createChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Reproducción",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply { setShowBadge(false) }
-        notificationManager.createNotificationChannel(channel)
-    }
-
-    private val seekPendingIntents: List<PendingIntent> by lazy {
-        (0 until 20).map { i ->
-            PendingIntent.getService(
-                this,
-                100 + i,
-                Intent(this, AuraPlaybackService::class.java).apply {
-                    action = ACTION_SEEK
-                    putExtra(EXTRA_SEEK_FRACTION, (i + 0.5f) / 20f)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
-    }
-
-    companion object {
-        @Volatile
-        private var serviceInstance: AuraPlaybackService? = null
-
-        @Volatile
-        var isRunning: Boolean = false
-            private set
-
-        private const val CHANNEL_ID = "aura_playback"
-        private const val NOTIF_ID = 1001
-        private const val ACTION_BROWSER_PLAY = "com.aura.ultraplayer.action.BROWSER_PLAY"
-        private const val EXTRA_BROWSER_MEDIA_ID = "browser_media_id"
-        private const val BROWSER_ROOT_ID = "root"
-        private const val BROWSER_SONGS_ID = "songs"
-        private const val BROWSER_ALBUMS_ID = "albums"
-        private const val BROWSER_PLAYLISTS_ID = "playlists"
-        private const val BROWSER_FAVORITES_ID = "favorites"
-        private const val BROWSER_ALBUM_PREFIX = "album:"
-        private const val BROWSER_PLAYLIST_PREFIX = "playlist:"
-        private const val BROWSER_TRACK_PREFIX = "track:"
-        const val ACTION_TOGGLE = "com.aura.ultraplayer.action.TOGGLE"
-        const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
-        private const val ACTION_PREVIOUS = "com.aura.ultraplayer.action.PREVIOUS"
-        private const val ACTION_SEEK = "com.aura.ultraplayer.action.SEEK"
-        private const val ACTION_REFRESH = "com.aura.ultraplayer.action.REFRESH"
-        private const val EXTRA_SEEK_FRACTION = "seek_fraction"
-        private const val HEADSET_MULTI_TAP_TIMEOUT_MS = 380L
-
-        private fun albumBrowserId(album: String) = "$BROWSER_ALBUM_PREFIX${Uri.encode(album)}"
-        private fun playlistBrowserId(id: String) = "$BROWSER_PLAYLIST_PREFIX${Uri.encode(id)}"
-        private fun trackBrowserId(uri: String) = "$BROWSER_TRACK_PREFIX${Uri.encode(uri)}"
-
-        fun notifyBrowserLibraryChanged() {
-            serviceInstance?.let { service ->
-                service.handler.post { service.notifyBrowserChildren() }
-            }
-        }
-
-        private val seekZoneIds = intArrayOf(
-            R.id.seek_zone_0,
-            R.id.seek_zone_1,
-            R.id.seek_zone_2,
-            R.id.seek_zone_3,
-            R.id.seek_zone_4,
-            R.id.seek_zone_5,
-            R.id.seek_zone_6,
-            R.id.seek_zone_7,
-            R.id.seek_zone_8,
-            R.id.seek_zone_9,
-            R.id.seek_zone_10,
-            R.id.seek_zone_11,
-            R.id.seek_zone_12,
-            R.id.seek_zone_13,
-            R.id.seek_zone_14,
-            R.id.seek_zone_15,
-            R.id.seek_zone_16,
-            R.id.seek_zone_17,
-            R.id.seek_zone_18,
-            R.id.seek_zone_19
-        )
-
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, AuraPlaybackService::class.java))
-        }
-
-        fun refreshFromState(context: Context) {
-            if (!isRunning) return
-            try {
-                context.startService(
-                    Intent(context, AuraPlaybackService::class.java).apply { action = ACTION_REFRESH }
-                )
-            } catch (_: Throwable) {
-            }
-        }
-
-        fun stop(context: Context) {
-            context.stopService(Intent(context, AuraPlaybackService::class.java))
-        }
-    }
+    @Volatile
+    var onExternalSeekCompleted: ((Double) -> Unit)? = null
 }
+
