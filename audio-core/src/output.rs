@@ -579,7 +579,7 @@ impl AudioOutputCallback for AuraOboeCallback {
                 .saturating_add(track_frames_played);
             let configured_crossfade = self.state.get_crossfade_seconds();
             let current_duration = current_player.track_info.duration_seconds;
-            let mut next_guard = self.state.next_player.try_lock().ok();
+            let mut next_guard = playback_state.next_player.try_lock().ok();
             let next_player = next_guard.as_ref().and_then(|next| next.as_ref());
             let crossfade_pair = next_player.filter(|next| {
                 next.crossfade_allowed
