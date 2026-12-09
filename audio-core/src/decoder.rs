@@ -509,6 +509,10 @@ impl SymphoniaRingPlayer {
         self.decoder_eof.load(Ordering::Acquire) && self.consumer.occupied_len() == 0
     }
 
+    pub fn is_preloaded(&self) -> bool {
+        self.consumer.occupied_len() >= 8_192 || self.decoder_eof.load(Ordering::Acquire)
+    }
+
     pub fn decoder_error(&self) -> Option<String> {
         self.decoder_error
             .lock()

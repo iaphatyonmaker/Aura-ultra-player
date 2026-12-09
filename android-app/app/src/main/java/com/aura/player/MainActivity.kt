@@ -133,6 +133,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.PI
@@ -159,6 +160,8 @@ private val GoldStaticBrush = Brush.linearGradient(
 private val EqBandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
 
 private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma")
+private val preloadRequestGeneration = AtomicLong()
+private val preloadOperationLock = Any()
 
 private enum class LibrarySection(val title: String) {
     ACTUAL("Actual"),
@@ -588,6 +591,31 @@ private object PlaybackStateHolder {
 
     @Volatile
     var wasPlaying: Boolean = false
+
+    @Volatile
+    var repeatMode: Int = 0
+
+    @Volatile
+    var shuffle: Boolean = false
+
+    @Volatile
+    var handledTrackGeneration: Long = 0L
+}
+
+private fun consumeNativeTrackChange(generation: Long, queueIndex: Int): Int? =
+    synchronized(PlaybackStateHolder) {
+    if (generation <= PlaybackStateHolder.handledTrackGeneration) {
+        return@synchronized null
+    }
+    PlaybackStateHolder.handledTrackGeneration = generation
+    val index = queueIndex
+    if (index !in PlaybackStateHolder.queueUris.indices) {
+        return@synchronized null
+    }
+    PlaybackStateHolder.index = index
+    PlaybackStateHolder.elapsed = 0.0
+    PlaybackStateHolder.duration = 0.0
+    index
 }
 
 class MainActivity : ComponentActivity() {
@@ -759,14 +787,19 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackStateHolder.index = saved.index
         PlaybackStateHolder.elapsed = saved.elapsed
         PlaybackStateHolder.duration = saved.duration
+        PlaybackStateHolder.repeatMode = repeatMode
+        PlaybackStateHolder.shuffle = isShuffle
         val engineLoaded = withContext(Dispatchers.IO) {
             val loaded = loadTrackInRust(context, track.uri)
             if (loaded) {
+                AudioBridge.nativeSetCurrentQueueIndex(saved.index)
                 AudioBridge.nativeSeekToSeconds(saved.elapsed)
                 AudioBridge.nativeSetGain(dspGain.toDouble())
                 for (i in eqGainsDb.indices) {
                     AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
                 }
+                PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
+                preloadNextTrack(context, restoredQueue, saved.index, repeatMode, isShuffle)
             }
             loaded
         }
@@ -883,6 +916,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         currentTrack = trackWithArt
         PlaybackStateHolder.queueUris = targetQueue.map { it.uri.toString() }
         PlaybackStateHolder.index = idx
+        PlaybackStateHolder.repeatMode = repeatMode
+        PlaybackStateHolder.shuffle = isShuffle
         progress = 0f
         elapsedSeconds = 0.0
 
@@ -897,10 +932,13 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 val loaded = loadTrackInRust(appContext, trackUri)
                 if (generation != playRequestGeneration) return@Thread
                 if (loaded) {
+                    AudioBridge.nativeSetCurrentQueueIndex(idx)
+                    PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
                     AudioBridge.nativeSetGain(dspGain.toDouble())
                     for (i in eqGainsDb.indices) {
                         AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
                     }
+                    preloadNextTrack(appContext, targetQueue, idx, repeatMode, isShuffle)
                     durationSeconds = AudioBridge.nativeGetDurationSeconds()
                     sampleRateHz = AudioBridge.nativeGetSampleRate()
                     bitDepth = AudioBridge.nativeGetBitDepth()
@@ -957,10 +995,53 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
+    fun syncNativeTrack(index: Int) {
+        val track = queue.getOrNull(index) ?: return
+        currentIndex = index
+        currentTrack = track
+        elapsedSeconds = 0.0
+        progress = 0f
+        durationSeconds = AudioBridge.nativeGetDurationSeconds()
+        sampleRateHz = AudioBridge.nativeGetSampleRate()
+        bitDepth = AudioBridge.nativeGetBitDepth()
+        realFormat = AudioBridge.nativeGetCodecName()
+        trackFormat = detectAudioFormat(context, track.uri, track.fileName)
+        finishedTrackHandled = false
+        PlaybackStateHolder.index = index
+        PlaybackStateHolder.elapsed = 0.0
+        PlaybackStateHolder.duration = durationSeconds
+        preloadNextTrackAsync(context.applicationContext, queue.toList(), index, repeatMode, isShuffle)
+        AuraPlaybackService.refreshFromState(context)
+    }
+
+    LaunchedEffect(repeatMode, isShuffle) {
+        PlaybackStateHolder.repeatMode = repeatMode
+        PlaybackStateHolder.shuffle = isShuffle
+        if (queue.isNotEmpty()) {
+            val requestGeneration = preloadRequestGeneration.incrementAndGet()
+            withContext(Dispatchers.IO) {
+                preloadNextTrack(
+                    context,
+                    queue,
+                    currentIndex,
+                    repeatMode,
+                    isShuffle,
+                    requestGeneration
+                )
+            }
+        }
+    }
+
     LaunchedEffect(isPlaying, queue.size, repeatMode, isUserScrubbing) {
         while (isPlaying) {
             delay(150L)
             if (isUserScrubbing) continue
+            val generation = AudioBridge.nativeGetTrackGeneration()
+            val changedIndex = consumeNativeTrackChange(
+                generation,
+                AudioBridge.nativeGetCurrentQueueIndex()
+            )
+            if (changedIndex != null) syncNativeTrack(changedIndex)
             val realPos = AudioBridge.nativeGetPositionSeconds()
             val realDur = AudioBridge.nativeGetDurationSeconds()
             if (realDur > 0.0) {
@@ -1047,6 +1128,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackCommandBus.onPause = { setPlaybackPlaying(false) }
         PlaybackCommandBus.onNext = { skipNext() }
         PlaybackCommandBus.onPrevious = { skipPrevious() }
+        PlaybackCommandBus.onNativeTrackChanged = { syncNativeTrack(it) }
         PlaybackCommandBus.isPlayingProvider = { isPlaying }
         PlaybackCommandBus.metadataProvider = {
             currentTrack?.let { PlaybackMetadata(it.title, it.artist, (durationSeconds * 1000).toLong()) }
@@ -1056,6 +1138,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             PlaybackCommandBus.onPause = null
             PlaybackCommandBus.onNext = null
             PlaybackCommandBus.onPrevious = null
+            PlaybackCommandBus.onNativeTrackChanged = null
             PlaybackCommandBus.isPlayingProvider = null
             PlaybackCommandBus.metadataProvider = null
         }
@@ -3486,14 +3569,94 @@ private fun prepareAudioFileForRust(
     }
 }
 
-private fun loadTrackInRust(context: Context, uri: Uri): Boolean {
-    val tempFile = prepareAudioFileForRust(context, uri) ?: return false
+private fun preloadNextTrack(
+    context: Context,
+    tracks: List<LibraryTrack>,
+    currentIndex: Int,
+    repeatMode: Int,
+    shuffle: Boolean,
+    requestGeneration: Long = preloadRequestGeneration.incrementAndGet()
+): Boolean {
+    if (!AudioBridge.isNativeLibraryLoaded()) return false
+    if (requestGeneration != preloadRequestGeneration.get()) return false
+    val nextIndex = nextQueueIndex(tracks.size, currentIndex, repeatMode, shuffle)
+    if (nextIndex == null) {
+        clearPreloadedIfCurrent(requestGeneration)
+        return false
+    }
+    if (requestGeneration != preloadRequestGeneration.get()) return false
+    val tempFile = prepareAudioFileForRust(context, tracks[nextIndex].uri, tracks[nextIndex].fileName)
+        ?: run {
+            clearPreloadedIfCurrent(requestGeneration)
+            return false
+        }
     return try {
-        AudioBridge.nativeLoadFile(tempFile.absolutePath)
+        synchronized(preloadOperationLock) {
+            if (requestGeneration != preloadRequestGeneration.get()) {
+                false
+            } else {
+                AudioBridge.nativePreloadNext(tempFile.absolutePath, nextIndex)
+            }
+        }
     } finally {
         tempFile.delete()
     }
 }
+
+private fun preloadNextTrackAsync(
+    context: Context,
+    tracks: List<LibraryTrack>,
+    currentIndex: Int,
+    repeatMode: Int,
+    shuffle: Boolean
+) {
+    val requestGeneration = preloadRequestGeneration.incrementAndGet()
+    Thread {
+        preloadNextTrack(context, tracks, currentIndex, repeatMode, shuffle, requestGeneration)
+    }.start()
+}
+
+private fun preloadNextFromPlaybackState(
+    context: Context,
+    requestGeneration: Long = preloadRequestGeneration.incrementAndGet()
+): Boolean {
+    val stateQueue = PlaybackStateHolder.queueUris
+    val tracksByUri = BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }
+    val tracks = stateQueue.mapNotNull { tracksByUri[it] }
+    if (tracks.size != stateQueue.size) {
+        clearPreloadedIfCurrent(requestGeneration)
+        return false
+    }
+    return preloadNextTrack(
+        context,
+        tracks,
+        PlaybackStateHolder.index,
+        PlaybackStateHolder.repeatMode,
+        PlaybackStateHolder.shuffle,
+        requestGeneration
+    )
+}
+
+private fun clearPreloadedIfCurrent(requestGeneration: Long) {
+    if (!AudioBridge.isNativeLibraryLoaded()) return
+    synchronized(preloadOperationLock) {
+        if (requestGeneration == preloadRequestGeneration.get()) {
+            AudioBridge.nativeClearPreloaded()
+        }
+    }
+}
+
+private fun loadTrackInRust(context: Context, uri: Uri): Boolean =
+    synchronized(preloadOperationLock) {
+        preloadRequestGeneration.incrementAndGet()
+        if (AudioBridge.isNativeLibraryLoaded()) AudioBridge.nativeClearPreloaded()
+        val tempFile = prepareAudioFileForRust(context, uri) ?: return@synchronized false
+        try {
+            AudioBridge.nativeLoadFile(tempFile.absolutePath)
+        } finally {
+            tempFile.delete()
+        }
+    }
 
 private data class PlaybackMetadata(
     val title: String,
@@ -3508,6 +3671,23 @@ private data class NotifAssets(
     val blurred: Bitmap?
 )
 
+private fun nextQueueIndex(
+    queueSize: Int,
+    currentIndex: Int,
+    repeatMode: Int,
+    shuffle: Boolean
+): Int? {
+    if (queueSize == 0 || currentIndex !in 0 until queueSize) return null
+    if (repeatMode == 2) return currentIndex
+    if (shuffle && queueSize > 1) {
+        var next = (0 until queueSize).random()
+        if (next == currentIndex) next = (currentIndex + 1) % queueSize
+        return next
+    }
+    if (currentIndex < queueSize - 1) return currentIndex + 1
+    return if (repeatMode == 1) 0 else null
+}
+
 private object PlaybackCommandBus {
     @Volatile
     var onPlay: (() -> Unit)? = null
@@ -3520,6 +3700,9 @@ private object PlaybackCommandBus {
 
     @Volatile
     var onPrevious: (() -> Unit)? = null
+
+    @Volatile
+    var onNativeTrackChanged: ((Int) -> Unit)? = null
 
     @Volatile
     var isPlayingProvider: (() -> Boolean)? = null
@@ -3749,13 +3932,13 @@ class AuraPlaybackService : Service() {
         refreshNotification()
     }
 
-    private fun advanceTrack(delta: Int) {
+    private fun advanceTrack(delta: Int, requestedIndex: Int? = null) {
         if (advanceInProgress || System.currentTimeMillis() - lastAdvanceMs < 1500L) return
         lastAdvanceMs = System.currentTimeMillis()
         val uris = PlaybackStateHolder.queueUris
         if (uris.isEmpty()) return
         advanceInProgress = true
-        var idx = PlaybackStateHolder.index + delta
+        var idx = requestedIndex ?: PlaybackStateHolder.index + delta
         if (idx !in uris.indices) idx = 0
         val appContext = applicationContext
         Thread {
@@ -3770,6 +3953,9 @@ class AuraPlaybackService : Service() {
                 PlaybackStateHolder.index = idx
                 PlaybackStateHolder.elapsed = 0.0
                 PlaybackStateHolder.wasPlaying = true
+                PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
+                AudioBridge.nativeSetCurrentQueueIndex(idx)
+                preloadNextFromPlaybackState(appContext)
                 try {
                     AudioBridge.nativePlay()
                 } catch (_: Throwable) {
@@ -3805,6 +3991,26 @@ class AuraPlaybackService : Service() {
 
     private fun pollPlayback() {
         val playing = isCurrentlyPlaying()
+        val generation = AudioBridge.nativeGetTrackGeneration()
+        val changedIndex = consumeNativeTrackChange(
+            generation,
+            AudioBridge.nativeGetCurrentQueueIndex()
+        )
+        if (changedIndex != null) {
+            PlaybackStateHolder.elapsed = 0.0
+            PlaybackStateHolder.duration = nativeDurationSeconds()
+            val onTrackChanged = PlaybackCommandBus.onNativeTrackChanged
+            if (onTrackChanged != null) {
+                onTrackChanged(changedIndex)
+            } else {
+                val requestGeneration = preloadRequestGeneration.incrementAndGet()
+                Thread {
+                    preloadNextFromPlaybackState(applicationContext, requestGeneration)
+                }.start()
+                savePlaybackState(applicationContext)
+            }
+            refreshNotification()
+        }
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
         PlaybackStateHolder.elapsed = pos
@@ -3821,7 +4027,19 @@ class AuraPlaybackService : Service() {
                 ).show()
                 refreshNotification()
             } else if (PlaybackStateHolder.queueUris.isNotEmpty()) {
-                advanceTrack(1)
+                val nextIndex = nextQueueIndex(
+                    PlaybackStateHolder.queueUris.size,
+                    PlaybackStateHolder.index,
+                    PlaybackStateHolder.repeatMode,
+                    PlaybackStateHolder.shuffle
+                )
+                if (nextIndex != null) {
+                    advanceTrack(1, nextIndex)
+                } else {
+                    PlaybackStateHolder.wasPlaying = false
+                    AudioBridge.nativePause()
+                    refreshNotification()
+                }
             } else {
                 PlaybackStateHolder.wasPlaying = false
                 AudioBridge.nativePause()

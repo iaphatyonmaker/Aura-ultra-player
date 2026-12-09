@@ -8,19 +8,16 @@ use std::sync::{
 };
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jdouble, jint, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jdouble, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::decoder::{inspect_file, SymphoniaRingPlayer};
-use crate::output::{OboeEngine, PlaybackState};
+use crate::output::{OboeEngine, PlaybackState, PreloadedPlayer};
 
 struct AudioEngineController {
     state: Arc<PlaybackState>,
     engine: Option<OboeEngine>,
     active_sample_rate: u32,
-    track_duration_seconds: f64,
-    track_bit_depth: u32,
-    track_codec_name: String,
 }
 
 static CONTROLLER: OnceLock<Mutex<AudioEngineController>> = OnceLock::new();
@@ -31,9 +28,6 @@ fn get_controller() -> &'static Mutex<AudioEngineController> {
             state: PlaybackState::new(),
             engine: None,
             active_sample_rate: 48_000,
-            track_duration_seconds: 0.0,
-            track_bit_depth: 0,
-            track_codec_name: String::new(),
         })
     })
 }
@@ -140,6 +134,23 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     };
     let path_str: String = rust_path.into();
 
+    let playback_state = match get_controller().lock() {
+        Ok(ctrl) => Arc::clone(&ctrl.state),
+        Err(error) => {
+            set_last_engine_error(format!("No se pudo bloquear el controlador de audio: {error}"));
+            return JNI_FALSE;
+        }
+    };
+    playback_state.preload_epoch.fetch_add(1, Ordering::AcqRel);
+    let pending_player = match playback_state.next_player.lock() {
+        Ok(mut pending) => pending.take(),
+        Err(error) => {
+            set_last_engine_error(format!("No se pudo limpiar la pista precargada: {error}"));
+            return JNI_FALSE;
+        }
+    };
+    drop(pending_player);
+
     let new_player = match SymphoniaRingPlayer::open_file(&path_str, 262_144) {
         Ok(player) => player,
         Err(e) => {
@@ -149,7 +160,6 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     };
 
     let track_rate = new_player.track_info.sample_rate as i32;
-    let duration_secs = new_player.track_info.duration_seconds;
 
     let mut ctrl = match get_controller().lock() {
         Ok(ctrl) => ctrl,
@@ -158,6 +168,11 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
             return JNI_FALSE;
         }
     };
+
+    ctrl.state.preload_epoch.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut next_player) = ctrl.state.next_player.lock() {
+        next_player.take();
+    }
 
     if ctrl.engine.is_none() || ctrl.active_sample_rate != new_player.track_info.sample_rate {
         match ctrl.state.player.lock() {
@@ -198,9 +213,6 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
         }
     };
     playback_state.reset_position();
-    ctrl.track_duration_seconds = duration_secs;
-    ctrl.track_bit_depth = new_player.track_info.bits_per_sample;
-    ctrl.track_codec_name = new_player.track_info.codec_name.clone();
     *player_guard = Some(new_player);
     drop(player_guard);
 
@@ -209,6 +221,116 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     }
 
     JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePreloadNext(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    queue_index: jint,
+) -> jboolean {
+    if queue_index < 0 {
+        return JNI_FALSE;
+    }
+    let path: String = match env.get_string(&path) {
+        Ok(path) => path.into(),
+        Err(error) => {
+            log::error!("Aura audio: no se pudo leer la ruta precargada: {error}");
+            return JNI_FALSE;
+        }
+    };
+    let state = match get_controller().lock() {
+        Ok(ctrl) => Arc::clone(&ctrl.state),
+        Err(error) => {
+            set_last_engine_error(format!("No se pudo bloquear el controlador de audio: {error}"));
+            return JNI_FALSE;
+        }
+    };
+    let request_epoch = state.preload_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    let replaced = match state.next_player.lock() {
+        Ok(mut pending) => pending.take(),
+        Err(error) => {
+            set_last_engine_error(format!("No se pudo limpiar la pista precargada: {error}"));
+            return JNI_FALSE;
+        }
+    };
+    drop(replaced);
+    let next_player = match SymphoniaRingPlayer::open_file(&path, 262_144) {
+        Ok(player) => player,
+        Err(error) => {
+            log::warn!("Aura audio: no se pudo precargar la siguiente pista: {error}");
+            return JNI_FALSE;
+        }
+    };
+    if state.preload_epoch.load(Ordering::Acquire) != request_epoch {
+        return JNI_FALSE;
+    }
+    let mut pending = match state.next_player.lock() {
+        Ok(pending) => pending,
+        Err(error) => {
+            set_last_engine_error(format!("No se pudo bloquear la pista precargada: {error}"));
+            return JNI_FALSE;
+        }
+    };
+    if state.preload_epoch.load(Ordering::Acquire) != request_epoch {
+        return JNI_FALSE;
+    }
+    let replaced = pending.replace(PreloadedPlayer {
+        player: next_player,
+        queue_index: queue_index as i64,
+    });
+    drop(pending);
+    drop(replaced);
+    JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeClearPreloaded(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.preload_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut next_player) = ctrl.state.next_player.lock() {
+            next_player.take();
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetTrackGeneration(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    get_controller()
+        .lock()
+        .map(|ctrl| ctrl.state.track_generation.load(Ordering::Acquire) as jlong)
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetCurrentQueueIndex(
+    _env: JNIEnv,
+    _class: JClass,
+    queue_index: jint,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state
+            .current_queue_index
+            .store(queue_index as i64, Ordering::Release);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetCurrentQueueIndex(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    get_controller()
+        .lock()
+        .map(|ctrl| ctrl.state.current_queue_index.load(Ordering::Acquire) as jint)
+        .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -317,7 +439,16 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetBitDepth(
     _class: JClass,
 ) -> jint {
     if let Ok(ctrl) = get_controller().lock() {
-        ctrl.track_bit_depth as jint
+        ctrl.state
+            .player
+            .lock()
+            .ok()
+            .and_then(|player| {
+                player
+                    .as_ref()
+                    .map(|player| player.track_info.bits_per_sample as jint)
+            })
+            .unwrap_or(0)
     } else {
         0
     }
@@ -331,7 +462,16 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetCodecName<
     _class: JClass,
 ) -> JString<'local> {
     let name = if let Ok(ctrl) = get_controller().lock() {
-        ctrl.track_codec_name.clone()
+        ctrl.state
+            .player
+            .lock()
+            .ok()
+            .and_then(|player| {
+                player
+                    .as_ref()
+                    .map(|player| player.track_info.codec_name.clone())
+            })
+            .unwrap_or_default()
     } else {
         String::new()
     };
@@ -344,7 +484,16 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetSampleRate
     _class: JClass,
 ) -> jint {
     if let Ok(ctrl) = get_controller().lock() {
-        ctrl.active_sample_rate as jint
+        ctrl.state
+            .player
+            .lock()
+            .ok()
+            .and_then(|player| {
+                player
+                    .as_ref()
+                    .map(|player| player.track_info.sample_rate as jint)
+            })
+            .unwrap_or(0)
     } else {
         0
     }
@@ -368,7 +517,16 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetDurationSe
     _class: JClass,
 ) -> jdouble {
     if let Ok(ctrl) = get_controller().lock() {
-        ctrl.track_duration_seconds
+        ctrl.state
+            .player
+            .lock()
+            .ok()
+            .and_then(|player| {
+                player
+                    .as_ref()
+                    .map(|player| player.track_info.duration_seconds)
+            })
+            .unwrap_or(0.0)
     } else {
         0.0
     }
@@ -398,18 +556,20 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSeekToSeconds
 ) {
     match get_controller().lock() {
         Ok(ctrl) => {
-            let clamped = if ctrl.track_duration_seconds > 0.0 {
-                seconds.clamp(0.0, ctrl.track_duration_seconds)
-            } else {
-                seconds.max(0.0)
-            };
             let sr = ctrl.active_sample_rate;
             match ctrl.state.player.lock() {
                 Ok(mut guard) => {
                     if let Some(ref mut player) = *guard {
+                        let clamped = if player.track_info.duration_seconds > 0.0 {
+                            seconds.clamp(0.0, player.track_info.duration_seconds)
+                        } else {
+                            seconds.max(0.0)
+                        };
                         player.seek_to_seconds(clamped);
+                        ctrl.state.set_position_seconds(clamped, sr);
+                    } else {
+                        ctrl.state.set_position_seconds(seconds.max(0.0), sr);
                     }
-                    ctrl.state.set_position_seconds(clamped, sr);
                 }
                 Err(e) => set_last_engine_error(format!(
                     "No se pudo bloquear el decodificador para buscar: {e}"

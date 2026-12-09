@@ -33,6 +33,21 @@ object AudioBridge {
     external fun nativeLoadFile(path: String): Boolean
 
     @JvmStatic
+    external fun nativePreloadNext(path: String, queueIndex: Int): Boolean
+
+    @JvmStatic
+    external fun nativeClearPreloaded()
+
+    @JvmStatic
+    external fun nativeGetTrackGeneration(): Long
+
+    @JvmStatic
+    external fun nativeSetCurrentQueueIndex(queueIndex: Int)
+
+    @JvmStatic
+    external fun nativeGetCurrentQueueIndex(): Int
+
+    @JvmStatic
     external fun nativeInspectFile(path: String): String
 
     @JvmStatic

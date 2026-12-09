@@ -1,6 +1,6 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+    mpsc, Arc, Mutex,
 };
 
 use oboe::{
@@ -18,6 +18,7 @@ const RESAMPLER_FILTER_TAPS: usize = 32;
 /// Estado compartido entre el hilo de control (JNI) y el callback en tiempo real de Oboe.
 pub struct PlaybackState {
     pub player: Mutex<Option<SymphoniaRingPlayer>>,
+    pub next_player: Mutex<Option<PreloadedPlayer>>,
     pub is_playing: AtomicBool,
     pub eq_params: Arc<SharedEqParams>,
     /// Ganancia maestra en formato de bits de f64 para operaciones atómicas sin bloqueos.
@@ -26,18 +27,41 @@ pub struct PlaybackState {
     frames_played: AtomicU64,
     resampler_epoch: AtomicU64,
     track_finished: AtomicBool,
+    pub preload_epoch: AtomicU64,
+    pub track_generation: AtomicU64,
+    pub current_queue_index: AtomicI64,
+    retired_player_tx: mpsc::Sender<SymphoniaRingPlayer>,
+}
+
+pub struct PreloadedPlayer {
+    pub player: SymphoniaRingPlayer,
+    pub queue_index: i64,
 }
 
 impl PlaybackState {
     pub fn new() -> Arc<Self> {
+        let (retired_player_tx, retired_player_rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("aura-player-reaper".to_string())
+            .spawn(move || {
+                while let Ok(player) = retired_player_rx.recv() {
+                    drop(player);
+                }
+            })
+            .expect("No se pudo iniciar el hilo de limpieza de pistas");
         Arc::new(Self {
             player: Mutex::new(None),
+            next_player: Mutex::new(None),
             is_playing: AtomicBool::new(false),
             eq_params: SharedEqParams::new(48_000),
             master_gain_bits: AtomicU64::new(1.0_f64.to_bits()),
             frames_played: AtomicU64::new(0),
             resampler_epoch: AtomicU64::new(0),
             track_finished: AtomicBool::new(false),
+            preload_epoch: AtomicU64::new(0),
+            track_generation: AtomicU64::new(0),
+            current_queue_index: AtomicI64::new(-1),
+            retired_player_tx,
         })
     }
 
@@ -73,6 +97,19 @@ impl PlaybackState {
 
     pub fn is_track_finished(&self) -> bool {
         self.track_finished.load(Ordering::Acquire)
+    }
+
+    fn retire_player(&self, player: SymphoniaRingPlayer) {
+        if let Err(error) = self.retired_player_tx.send(player) {
+            drop(error.0);
+        }
+    }
+
+    fn reset_for_next_track(&self) {
+        self.frames_played.store(0, Ordering::Relaxed);
+        self.resampler_epoch.fetch_add(1, Ordering::Release);
+        self.track_finished.store(false, Ordering::Release);
+        self.track_generation.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -183,13 +220,82 @@ impl AudioOutputCallback for AuraOboeCallback {
         let Ok(mut guard) = self.state.player.try_lock() else {
             return DataCallbackResult::Continue;
         };
-        let Some(player) = guard.as_mut() else {
+        if guard.is_none() {
             return DataCallbackResult::Continue;
-        };
+        }
 
+        let output_rate = stream.get_sample_rate().max(1) as f64;
+        let mut output_offset = 0;
+        let mut track_frames_played = 0;
+        while output_offset < audio_data.len() {
+            let (rendered_frames, is_drained, has_decode_error) = {
+                let Some(player) = guard.as_mut() else {
+                    break;
+                };
+                let rendered = self.render_track(
+                    output_rate,
+                    &mut audio_data[output_offset..],
+                    player,
+                );
+                (rendered, player.is_drained(), player.decoder_error().is_some())
+            };
+            output_offset += rendered_frames;
+            track_frames_played += rendered_frames;
+
+            if !is_drained || output_offset == audio_data.len() {
+                break;
+            }
+            if has_decode_error {
+                self.state.track_finished.store(true, Ordering::Release);
+                break;
+            }
+
+            let Ok(mut next_guard) = self.state.next_player.try_lock() else {
+                break;
+            };
+            let Some(next_player) = next_guard.as_ref() else {
+                self.state.track_finished.store(true, Ordering::Release);
+                break;
+            };
+            if !next_player.player.is_preloaded() {
+                break;
+            }
+
+            let Some(next_player) = next_guard.take() else {
+                break;
+            };
+            let Some(old_player) = guard.take() else {
+                self.state.retire_player(next_player.player);
+                break;
+            };
+            *guard = Some(next_player.player);
+            self.state
+                .current_queue_index
+                .store(next_player.queue_index, Ordering::Release);
+            drop(next_guard);
+            self.state.retire_player(old_player);
+            self.state.reset_for_next_track();
+            track_frames_played = 0;
+        }
+
+        if track_frames_played > 0 {
+            self.state
+                .frames_played
+                .fetch_add(track_frames_played as u64, Ordering::Relaxed);
+        }
+        DataCallbackResult::Continue
+    }
+}
+
+impl AuraOboeCallback {
+    fn render_track(
+        &mut self,
+        output_rate: f64,
+        audio_data: &mut [(f32, f32)],
+        player: &mut SymphoniaRingPlayer,
+    ) -> usize {
         let channels = player.track_info.channels.max(1);
         let source_rate = player.track_info.sample_rate.max(1) as f64;
-        let output_rate = stream.get_sample_rate().max(1) as f64;
         let ratio = source_rate / output_rate;
         let epoch = self.state.resampler_epoch.load(Ordering::Relaxed);
         if epoch != self.resampler_epoch {
@@ -294,16 +400,7 @@ impl AudioOutputCallback for AuraOboeCallback {
             self.resampler_phase += ratio;
         }
 
-        if frames_played > 0 {
-            self.state
-                .frames_played
-                .fetch_add(frames_played as u64, Ordering::Relaxed);
-        }
-        if player.is_drained() && frames_played < audio_data.len() {
-            self.state.track_finished.store(true, Ordering::Release);
-        }
-
-        DataCallbackResult::Continue
+        frames_played
     }
 }
 
