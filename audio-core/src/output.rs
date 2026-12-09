@@ -21,6 +21,7 @@ pub struct PlaybackState {
     master_gain_bits: AtomicU64,
     /// Contador de frames reproducidos para calcular la posición actual en segundos.
     frames_played: AtomicU64,
+    resampler_epoch: AtomicU64,
 }
 
 impl PlaybackState {
@@ -31,6 +32,7 @@ impl PlaybackState {
             eq_params: SharedEqParams::new(48_000),
             master_gain_bits: AtomicU64::new(1.0_f64.to_bits()),
             frames_played: AtomicU64::new(0),
+            resampler_epoch: AtomicU64::new(0),
         })
     }
 
@@ -45,11 +47,13 @@ impl PlaybackState {
 
     pub fn reset_position(&self) {
         self.frames_played.store(0, Ordering::Relaxed);
+        self.resampler_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_position_seconds(&self, seconds: f64, sample_rate: u32) {
         let frames = (seconds.max(0.0) * sample_rate as f64).round() as u64;
         self.frames_played.store(frames, Ordering::Relaxed);
+        self.resampler_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn position_seconds(&self, sample_rate: u32) -> f64 {
@@ -65,6 +69,13 @@ struct AuraOboeCallback {
     state: Arc<PlaybackState>,
     eq: BiquadEq5Processor,
     scratch_f64: Vec<f64>,
+    resampler_epoch: u64,
+    resampler_has_previous: bool,
+    resampler_ready: bool,
+    resampler_previous: (f64, f64),
+    resampler_next: (f64, f64),
+    resampler_phase: f64,
+    pending_samples: Vec<f64>,
 }
 
 impl AudioOutputCallback for AuraOboeCallback {
@@ -72,66 +83,176 @@ impl AudioOutputCallback for AuraOboeCallback {
 
     fn on_audio_ready(
         &mut self,
-        _stream: &mut dyn AudioOutputStreamSafe,
+        stream: &mut dyn AudioOutputStreamSafe,
         audio_data: &mut [(f32, f32)],
     ) -> DataCallbackResult {
-        if !self.state.is_playing.load(Ordering::Relaxed) {
-            for frame in audio_data.iter_mut() {
-                *frame = (0.0, 0.0);
-            }
-            return DataCallbackResult::Continue;
-        }
-
-        let num_frames = audio_data.len();
-        let needed_samples = num_frames * 2;
-
-        if self.scratch_f64.len() < needed_samples {
-            self.scratch_f64.resize(needed_samples, 0.0);
-        }
-
-        let gain = self.state.get_gain();
-        let mut read_samples = 0;
-
-        if let Ok(mut guard) = self.state.player.try_lock() {
-            if let Some(ref mut player) = *guard {
-                let channels = player.track_info.channels.max(1);
-                if channels == 1 {
-                    read_samples = player.pop_samples(&mut self.scratch_f64[..num_frames]);
-                    for i in (0..read_samples).rev() {
-                        let s = self.scratch_f64[i];
-                        self.scratch_f64[i * 2] = s;
-                        self.scratch_f64[i * 2 + 1] = s;
-                    }
-                    read_samples *= 2;
-                } else {
-                    read_samples = player.pop_samples(&mut self.scratch_f64[..needed_samples]);
-                }
-            }
-        }
-
-        let frames_read = read_samples / 2;
-
-        for i in 0..frames_read {
-            let raw_l = self.scratch_f64[i * 2];
-            let raw_r = self.scratch_f64[i * 2 + 1];
-            let (eq_l, eq_r) = self.eq.process_frame(raw_l, raw_r);
-            let left_64 = (eq_l * gain).clamp(-1.0, 1.0);
-            let right_64 = (eq_r * gain).clamp(-1.0, 1.0);
-            audio_data[i] = (left_64 as f32, right_64 as f32);
-        }
-
-        for frame in audio_data.iter_mut().skip(frames_read) {
+        for frame in audio_data.iter_mut() {
             *frame = (0.0, 0.0);
         }
 
-        if frames_read > 0 {
+        if !self.state.is_playing.load(Ordering::Relaxed) {
+            return DataCallbackResult::Continue;
+        }
+
+        let Ok(mut guard) = self.state.player.try_lock() else {
+            return DataCallbackResult::Continue;
+        };
+        let Some(player) = guard.as_mut() else {
+            return DataCallbackResult::Continue;
+        };
+
+        let epoch = self.state.resampler_epoch.load(Ordering::Relaxed);
+        if epoch != self.resampler_epoch {
+            self.resampler_epoch = epoch;
+            self.resampler_has_previous = false;
+            self.resampler_ready = false;
+            self.resampler_phase = 0.0;
+            self.pending_samples.clear();
+        }
+
+        let channels = player.track_info.channels.max(1);
+        let source_rate = player.track_info.sample_rate.max(1) as f64;
+        let output_rate = stream.get_sample_rate().max(1) as f64;
+        let ratio = source_rate / output_rate;
+        let mut source_frames_needed = if self.resampler_has_previous { 0 } else { 1 };
+        let mut resampler_ready = self.resampler_ready;
+        let mut phase = self.resampler_phase;
+        for _ in 0..audio_data.len() {
+            if !resampler_ready {
+                source_frames_needed += 1;
+                resampler_ready = true;
+            }
+            while phase >= 1.0 {
+                source_frames_needed += 1;
+                phase -= 1.0;
+            }
+            phase += ratio;
+        }
+        let needed_samples = source_frames_needed.saturating_mul(channels);
+        if self.scratch_f64.len() < needed_samples {
+            self.scratch_f64.resize(needed_samples, 0.0);
+        }
+        let carried_samples = self.pending_samples.len();
+        let samples_to_read = needed_samples.saturating_sub(carried_samples);
+        let read_samples = player.pop_samples(
+            &mut self.scratch_f64[carried_samples..carried_samples + samples_to_read],
+        );
+        self.scratch_f64[..carried_samples].copy_from_slice(&self.pending_samples);
+        let total_samples = carried_samples + read_samples;
+        let available_frames = total_samples / channels;
+        let remainder_start = available_frames * channels;
+        self.pending_samples.clear();
+        self.pending_samples
+            .extend_from_slice(&self.scratch_f64[remainder_start..total_samples]);
+        let mut source_index = 0;
+        let gain = self.state.get_gain();
+        let mut frames_played = 0;
+
+        for frame in audio_data.iter_mut() {
+            if !self.resampler_has_previous {
+                if source_index >= available_frames {
+                    break;
+                }
+                self.resampler_previous = stereo_frame(
+                    &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
+                    channels,
+                );
+                source_index += 1;
+                self.resampler_has_previous = true;
+            }
+
+            if !self.resampler_ready {
+                if source_index >= available_frames {
+                    break;
+                }
+                self.resampler_next = stereo_frame(
+                    &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
+                    channels,
+                );
+                source_index += 1;
+                self.resampler_ready = true;
+            }
+
+            while self.resampler_phase >= 1.0 {
+                if source_index >= available_frames {
+                    break;
+                }
+                self.resampler_previous = self.resampler_next;
+                self.resampler_next = stereo_frame(
+                    &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
+                    channels,
+                );
+                source_index += 1;
+                self.resampler_phase -= 1.0;
+            }
+            if self.resampler_phase >= 1.0 {
+                break;
+            }
+
+            let (prev_l, prev_r) = self.resampler_previous;
+            let (next_l, next_r) = self.resampler_next;
+            let raw_l = prev_l + (next_l - prev_l) * self.resampler_phase;
+            let raw_r = prev_r + (next_r - prev_r) * self.resampler_phase;
+            let (eq_l, eq_r) = self.eq.process_frame(raw_l, raw_r);
+            let left_64 = (eq_l * gain).clamp(-1.0, 1.0);
+            let right_64 = (eq_r * gain).clamp(-1.0, 1.0);
+            *frame = (left_64 as f32, right_64 as f32);
+            frames_played += 1;
+            self.resampler_phase += ratio;
+        }
+
+        if frames_played > 0 {
             self.state
                 .frames_played
-                .fetch_add(frames_read as u64, Ordering::Relaxed);
+                .fetch_add(frames_played as u64, Ordering::Relaxed);
         }
 
         DataCallbackResult::Continue
     }
+}
+
+fn stereo_frame(samples: &[f64], channels: usize) -> (f64, f64) {
+    let left = samples[0];
+    if channels == 1 {
+        return (left, left);
+    }
+
+    let right = samples[1];
+    let center_gain = std::f64::consts::FRAC_1_SQRT_2;
+    let mut mixed_left = left;
+    let mut mixed_right = right;
+
+    match channels {
+        3 => {
+            let center = samples[2] * center_gain;
+            mixed_left += center;
+            mixed_right += center;
+        }
+        4 => {
+            mixed_left += samples[2] * center_gain;
+            mixed_right += samples[3] * center_gain;
+        }
+        5 => {
+            let center = samples[2] * center_gain;
+            mixed_left += center + samples[3] * center_gain;
+            mixed_right += center + samples[4] * center_gain;
+        }
+        6.. => {
+            let center = samples[2] * center_gain;
+            mixed_left += center + samples[4] * center_gain + samples[3] * 0.5;
+            mixed_right += center + samples[5] * center_gain + samples[3] * 0.5;
+            for (index, sample) in samples.iter().enumerate().skip(6) {
+                if index % 2 == 0 {
+                    mixed_left += sample * 0.5;
+                } else {
+                    mixed_right += sample * 0.5;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    (mixed_left, mixed_right)
 }
 
 pub struct OboeEngine {
@@ -153,6 +274,13 @@ fn open_stream_with_mode(
         state: Arc::clone(state),
         eq: eq_proc,
         scratch_f64: vec![0.0; 4096],
+        resampler_epoch: state.resampler_epoch.load(Ordering::Relaxed),
+        resampler_has_previous: false,
+        resampler_ready: false,
+        resampler_previous: (0.0, 0.0),
+        resampler_next: (0.0, 0.0),
+        resampler_phase: 0.0,
+        pending_samples: Vec::with_capacity(8),
     };
 
     AudioStreamBuilder::default()
@@ -177,6 +305,13 @@ fn open_stream_compatible(
         state: Arc::clone(state),
         eq: eq_proc,
         scratch_f64: vec![0.0; 4096],
+        resampler_epoch: state.resampler_epoch.load(Ordering::Relaxed),
+        resampler_has_previous: false,
+        resampler_ready: false,
+        resampler_previous: (0.0, 0.0),
+        resampler_next: (0.0, 0.0),
+        resampler_phase: 0.0,
+        pending_samples: Vec::with_capacity(8),
     };
 
     AudioStreamBuilder::default()

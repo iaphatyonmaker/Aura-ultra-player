@@ -44,13 +44,24 @@ fn get_last_engine_error() -> &'static Mutex<String> {
     LAST_ENGINE_ERROR.get_or_init(|| Mutex::new(String::new()))
 }
 
+fn set_last_engine_error(message: String) {
+    log::error!("Aura audio engine: {message}");
+    if let Ok(mut err) = get_last_engine_error().lock() {
+        *err = message;
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
-    let Ok(mut ctrl) = get_controller().lock() else {
-        return JNI_FALSE;
+    let mut ctrl = match get_controller().lock() {
+        Ok(ctrl) => ctrl,
+        Err(e) => {
+            set_last_engine_error(format!("No se pudo bloquear el controlador de audio: {e}"));
+            return JNI_FALSE;
+        }
     };
 
     if ctrl.engine.is_none() {
@@ -66,9 +77,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
                 }
             }
             Err(e) => {
-                if let Ok(mut err) = get_last_engine_error().lock() {
-                    *err = e;
-                }
+                set_last_engine_error(e);
                 return JNI_FALSE;
             }
         }
@@ -113,25 +122,41 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     _class: JClass,
     path: JString,
 ) -> jboolean {
-    let Ok(rust_path) = env.get_string(&path) else {
-        return JNI_FALSE;
+    let rust_path = match env.get_string(&path) {
+        Ok(path) => path,
+        Err(e) => {
+            set_last_engine_error(format!("No se pudo leer la ruta del archivo: {e}"));
+            return JNI_FALSE;
+        }
     };
     let path_str: String = rust_path.into();
 
-    let Ok(new_player) = SymphoniaRingPlayer::open_file(&path_str, 262_144) else {
-        return JNI_FALSE;
+    let new_player = match SymphoniaRingPlayer::open_file(&path_str, 262_144) {
+        Ok(player) => player,
+        Err(e) => {
+            set_last_engine_error(e);
+            return JNI_FALSE;
+        }
     };
 
     let track_rate = new_player.track_info.sample_rate as i32;
     let duration_secs = new_player.track_info.duration_seconds;
 
-    let Ok(mut ctrl) = get_controller().lock() else {
-        return JNI_FALSE;
+    let mut ctrl = match get_controller().lock() {
+        Ok(ctrl) => ctrl,
+        Err(e) => {
+            set_last_engine_error(format!("No se pudo bloquear el controlador de audio: {e}"));
+            return JNI_FALSE;
+        }
     };
 
     if ctrl.engine.is_none() || ctrl.active_sample_rate != new_player.track_info.sample_rate {
-        if let Ok(mut player_guard) = ctrl.state.player.lock() {
-            *player_guard = None;
+        match ctrl.state.player.lock() {
+            Ok(mut player_guard) => *player_guard = None,
+            Err(e) => {
+                set_last_engine_error(format!("No se pudo bloquear el decodificador de audio: {e}"));
+                return JNI_FALSE;
+            }
         }
         if let Some(mut old_engine) = ctrl.engine.take() {
             old_engine.stop();
@@ -148,21 +173,29 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
                 }
             }
             Err(e) => {
-                if let Ok(mut err) = get_last_engine_error().lock() {
-                    *err = e;
-                }
+                ctrl.state.is_playing.store(false, Ordering::Relaxed);
+                set_last_engine_error(e);
+                return JNI_FALSE;
             }
         }
     }
 
+    let mut player_guard = match ctrl.state.player.lock() {
+        Ok(guard) => guard,
+        Err(e) => {
+            set_last_engine_error(format!("No se pudo bloquear el decodificador de audio: {e}"));
+            return JNI_FALSE;
+        }
+    };
+    ctrl.state.reset_position();
     ctrl.track_duration_seconds = duration_secs;
     ctrl.track_bit_depth = new_player.track_info.bits_per_sample;
     ctrl.track_codec_name = new_player.track_info.codec_name.clone();
-    ctrl.state.reset_position();
-    if let Ok(mut player_guard) = ctrl.state.player.lock() {
-        *player_guard = Some(new_player);
-    } else {
-        return JNI_FALSE;
+    *player_guard = Some(new_player);
+    drop(player_guard);
+
+    if let Ok(mut err) = get_last_engine_error().lock() {
+        err.clear();
     }
 
     JNI_TRUE
@@ -293,18 +326,28 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSeekToSeconds
     _class: JClass,
     seconds: jdouble,
 ) {
-    if let Ok(ctrl) = get_controller().lock() {
-        let clamped = if ctrl.track_duration_seconds > 0.0 {
-            seconds.clamp(0.0, ctrl.track_duration_seconds)
-        } else {
-            seconds.max(0.0)
-        };
-        let sr = ctrl.active_sample_rate;
-        ctrl.state.set_position_seconds(clamped, sr);
-        if let Ok(mut guard) = ctrl.state.player.lock() {
-            if let Some(ref mut player) = *guard {
-                player.seek_to_seconds(clamped);
+    match get_controller().lock() {
+        Ok(ctrl) => {
+            let clamped = if ctrl.track_duration_seconds > 0.0 {
+                seconds.clamp(0.0, ctrl.track_duration_seconds)
+            } else {
+                seconds.max(0.0)
+            };
+            let sr = ctrl.active_sample_rate;
+            match ctrl.state.player.lock() {
+                Ok(mut guard) => {
+                    if let Some(ref mut player) = *guard {
+                        player.seek_to_seconds(clamped);
+                    }
+                    ctrl.state.set_position_seconds(clamped, sr);
+                }
+                Err(e) => set_last_engine_error(format!(
+                    "No se pudo bloquear el decodificador para buscar: {e}"
+                )),
             }
         }
+        Err(e) => set_last_engine_error(format!(
+            "No se pudo bloquear el controlador para buscar: {e}"
+        )),
     }
 }
