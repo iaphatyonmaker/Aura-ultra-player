@@ -179,6 +179,9 @@ private enum class LibrarySection(val title: String) {
     GENRE("Género"),
     YEARS("Años"),
     PLAYLISTS("Listas de reproducción"),
+    FAVORITES("Favoritas"),
+    RECENTLY_PLAYED("Reproducidas recientemente"),
+    MOST_PLAYED("Más escuchadas"),
     FOLDERS("Carpetas"),
     AUDIO_STUDIO("Ecualizador y Audio")
 }
@@ -521,6 +524,185 @@ private data class UserPlaylist(
     val name: String,
     val trackUris: List<String>
 )
+
+private data class TrackPlayStats(
+    val playCount: Int,
+    val lastPlayedAt: Long
+)
+
+private data class PlayedTrackEvent(
+    val uri: String,
+    val playedAt: Long
+)
+
+private data class PlaybackLibraryStats(
+    val tracks: Map<String, TrackPlayStats> = emptyMap(),
+    val history: List<PlayedTrackEvent> = emptyList()
+)
+
+private data class M3uEntry(val location: String, val displayName: String?)
+
+private val playbackStatsLock = Any()
+
+private fun loadFavoriteUris(context: Context): Set<String> =
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getStringSet("favorite_track_uris_v1", emptySet())
+        .orEmpty()
+        .toSet()
+
+private fun saveFavoriteUris(context: Context, uris: Set<String>): Boolean =
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putStringSet("favorite_track_uris_v1", uris.toSet())
+        .commit()
+
+private fun loadPlaybackLibraryStats(context: Context): PlaybackLibraryStats {
+    val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getString("playback_library_stats_v1", null) ?: return PlaybackLibraryStats()
+    return try {
+        val root = JSONObject(raw)
+        val tracks = buildMap {
+            val entries = root.optJSONArray("tracks") ?: JSONArray()
+            for (index in 0 until entries.length()) {
+                val item = entries.optJSONObject(index) ?: continue
+                val uri = item.optString("uri")
+                val count = item.optInt("count", 0)
+                if (uri.isNotBlank() && count > 0) {
+                    put(uri, TrackPlayStats(count, item.optLong("lastPlayedAt", 0L)))
+                }
+            }
+        }
+        val history = buildList {
+            val entries = root.optJSONArray("history") ?: JSONArray()
+            for (index in 0 until entries.length()) {
+                val item = entries.optJSONObject(index) ?: continue
+                val uri = item.optString("uri")
+                val playedAt = item.optLong("playedAt", 0L)
+                if (uri.isNotBlank() && playedAt > 0L) add(PlayedTrackEvent(uri, playedAt))
+            }
+        }
+        PlaybackLibraryStats(tracks, history)
+    } catch (error: Exception) {
+        android.util.Log.w("AuraPlaybackStats", "No se pudieron leer las estadísticas locales", error)
+        PlaybackLibraryStats()
+    }
+}
+
+private fun recordTrackPlay(context: Context, uri: String): PlaybackLibraryStats? =
+    synchronized(playbackStatsLock) {
+        val current = loadPlaybackLibraryStats(context)
+        val now = System.currentTimeMillis()
+        val previous = current.tracks[uri]
+        val updated = PlaybackLibraryStats(
+            tracks = current.tracks + (
+                uri to TrackPlayStats((previous?.playCount ?: 0) + 1, now)
+            ),
+            history = (listOf(PlayedTrackEvent(uri, now)) + current.history).take(500)
+        )
+        val tracksJson = JSONArray().apply {
+            updated.tracks.forEach { (trackUri, stats) ->
+                put(
+                    JSONObject().apply {
+                        put("uri", trackUri)
+                        put("count", stats.playCount)
+                        put("lastPlayedAt", stats.lastPlayedAt)
+                    }
+                )
+            }
+        }
+        val historyJson = JSONArray().apply {
+            updated.history.forEach { event ->
+                put(
+                    JSONObject().apply {
+                        put("uri", event.uri)
+                        put("playedAt", event.playedAt)
+                    }
+                )
+            }
+        }
+        val saved = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString(
+                "playback_library_stats_v1",
+                JSONObject().put("tracks", tracksJson).put("history", historyJson).toString()
+            )
+            .commit()
+        if (!saved) {
+            android.util.Log.e("AuraPlaybackStats", "No se pudieron guardar las estadísticas de reproducción")
+            null
+        } else {
+            updated
+        }
+    }
+
+private fun parseM3u(text: String): List<M3uEntry> {
+    val entries = mutableListOf<M3uEntry>()
+    var pendingName: String? = null
+    text.lineSequence().forEach { rawLine ->
+        val line = rawLine.removePrefix("\uFEFF").trim()
+        when {
+            line.isEmpty() -> Unit
+            line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                pendingName = line.substringAfter(',', missingDelimiterValue = "")
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+            }
+            line.startsWith("#") -> Unit
+            else -> {
+                entries += M3uEntry(line, pendingName)
+                pendingName = null
+            }
+        }
+    }
+    return entries
+}
+
+private fun resolveM3uEntries(entries: List<M3uEntry>, tracks: List<LibraryTrack>): List<LibraryTrack> {
+    val byUri = tracks.associateBy { it.uri.toString() }
+    return entries.mapNotNull { entry ->
+        val raw = entry.location.trim()
+        byUri[raw] ?: run {
+            val fileName = Uri.decode(raw.replace('\\', '/').substringAfterLast('/'))
+                .substringAfterLast(':')
+                .trim()
+                .takeIf { it.isNotEmpty() }
+            val nameMatches = fileName?.let { name ->
+                tracks.filter { it.fileName.equals(name, ignoreCase = true) }
+            }.orEmpty()
+            if (nameMatches.size == 1) {
+                nameMatches.single()
+            } else {
+                val display = entry.displayName?.substringAfter(" - ", entry.displayName)
+                    ?.trim()
+                    ?.lowercase(Locale.ROOT)
+                val metadataMatches = tracks.filter { track ->
+                    val title = track.title.trim().lowercase(Locale.ROOT)
+                    title.isNotEmpty() && (
+                        title == display ||
+                            display == "${track.artist.trim()} - $title".lowercase(Locale.ROOT) ||
+                            entry.displayName?.trim()?.equals(
+                                "${track.artist} - ${track.title}",
+                                ignoreCase = true
+                            ) == true
+                        )
+                }
+                metadataMatches.singleOrNull()
+            }
+        }
+    }.distinctBy { it.uri.toString() }
+}
+
+private fun buildM3u(playlist: UserPlaylist, tracksByUri: Map<String, LibraryTrack>): String =
+    buildString {
+        appendLine("#EXTM3U")
+        playlist.trackUris.forEach { uri ->
+            val track = tracksByUri[uri] ?: return@forEach
+            val description = listOf(track.artist, track.title).filter { it.isNotBlank() }
+                .joinToString(" - ")
+            appendLine("#EXTINF:-1,${description.ifBlank { track.fileName }}")
+            appendLine(track.uri.toString())
+        }
+    }
 
 private data class EqPreset(
     val name: String,
@@ -997,6 +1179,9 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
     var customEqPresets by remember { mutableStateOf(loadCustomEqPresets(context)) }
     var userPlaylists by remember { mutableStateOf(loadUserPlaylists(context)) }
+    var favoriteUris by remember { mutableStateOf(loadFavoriteUris(context)) }
+    var playbackLibraryStats by remember { mutableStateOf(loadPlaybackLibraryStats(context)) }
+    var pendingExportPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var isUserScrubbing by remember { mutableStateOf(false) }
     var finishedTrackHandled by remember { mutableStateOf(false) }
 
@@ -1218,6 +1403,121 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         return persistPlaylists(updated)
     }
 
+    fun toggleFavorite(uri: String): Boolean {
+        val updated = if (uri in favoriteUris) favoriteUris - uri else favoriteUris + uri
+        if (!saveFavoriteUris(context, updated)) {
+            android.widget.Toast.makeText(
+                context,
+                "No se pudo guardar el cambio de Favoritos.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
+        favoriteUris = updated
+        return true
+    }
+
+    fun recordPlayedTrack(uri: String) {
+        val updated = recordTrackPlay(context.applicationContext, uri)
+        if (updated == null) {
+            android.widget.Toast.makeText(
+                context,
+                "No se pudo actualizar el historial de reproducción.",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            playbackLibraryStats = updated
+        }
+    }
+
+    fun importPlaylistText(text: String, fileName: String) {
+        val entries = parseM3u(text)
+        val matchedTracks = resolveM3uEntries(entries, allScannedTracks)
+        if (matchedTracks.isEmpty()) {
+            android.widget.Toast.makeText(
+                context,
+                "El M3U no contiene canciones disponibles en la biblioteca.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val baseName = fileName.substringBeforeLast('.', fileName).trim().ifBlank { "Lista importada" }
+        var importedName = baseName
+        var suffix = 2
+        while (userPlaylists.any { it.name.equals(importedName, ignoreCase = true) }) {
+            importedName = "$baseName ($suffix)"
+            suffix += 1
+        }
+        val playlist = UserPlaylist(
+            id = UUID.randomUUID().toString(),
+            name = importedName,
+            trackUris = matchedTracks.map { it.uri.toString() }
+        )
+        if (persistPlaylists(userPlaylists + playlist)) {
+            val skipped = entries.size - matchedTracks.size
+            android.widget.Toast.makeText(
+                context,
+                "Lista «$importedName» importada: ${matchedTracks.size} canciones${if (skipped > 0) " · $skipped no encontradas" else ""}.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    val importPlaylistScope = rememberCoroutineScope()
+    val importPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            importPlaylistScope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    try {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText().take(2 * 1024 * 1024)
+                        }
+                    } catch (error: Exception) {
+                        android.util.Log.e("AuraPlaylist", "No se pudo leer el archivo M3U", error)
+                        null
+                    }
+                }
+                if (imported == null) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "No se pudo leer el archivo M3U.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    importPlaylistText(
+                        imported,
+                        Uri.decode(uri.lastPathSegment ?: "Lista importada.m3u")
+                    )
+                }
+            }
+        }
+    }
+    val exportPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val playlist = pendingExportPlaylist
+        pendingExportPlaylist = null
+        if (uri != null && playlist != null) {
+            val tracksByUri = allScannedTracks.associateBy { it.uri.toString() }
+            val exported = try {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                    it.write(buildM3u(playlist, tracksByUri))
+                } ?: throw IllegalStateException("No se pudo abrir el destino del archivo M3U.")
+                true
+            } catch (error: Exception) {
+                android.util.Log.e("AuraPlaylist", "No se pudo exportar la lista M3U", error)
+                false
+            }
+            android.widget.Toast.makeText(
+                context,
+                if (exported) "Lista exportada como M3U." else "No se pudo exportar la lista M3U.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     fun saveEqPreset(name: String): Boolean {
         val cleanName = name.trim()
         if (cleanName.isBlank() || builtInEqPresets.any { it.name.equals(cleanName, true) }) {
@@ -1366,6 +1666,18 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
                     applyPlaybackOutputGain()
                     AudioBridge.nativeSetStereoBalance(stereoBalance.toDouble())
+                    val updatedStats = recordTrackPlay(appContext, trackUri.toString())
+                    Handler(Looper.getMainLooper()).post {
+                        if (updatedStats != null) {
+                            playbackLibraryStats = updatedStats
+                        } else {
+                            android.widget.Toast.makeText(
+                                appContext,
+                                "No se pudo actualizar el historial de reproducción.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                     for (i in eqGainsDb.indices) {
                         AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
                     }
@@ -1441,6 +1753,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackStateHolder.index = index
         PlaybackStateHolder.elapsed = 0.0
         PlaybackStateHolder.duration = durationSeconds
+        recordPlayedTrack(track.uri.toString())
         preloadNextTrackAsync(context.applicationContext, queue.toList(), index, repeatMode, isShuffle)
         AuraPlaybackService.refreshFromState(context)
     }
@@ -1628,6 +1941,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackCommandBus.onNext = { skipNext() }
         PlaybackCommandBus.onPrevious = { skipPrevious() }
         PlaybackCommandBus.onNativeTrackChanged = { syncNativeTrack(it) }
+        PlaybackCommandBus.onPlaybackStatsChanged = { playbackLibraryStats = it }
         PlaybackCommandBus.isPlayingProvider = { isPlaying }
         PlaybackCommandBus.metadataProvider = {
             currentTrack?.let { PlaybackMetadata(it.title, it.artist, (durationSeconds * 1000).toLong()) }
@@ -1638,6 +1952,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             PlaybackCommandBus.onNext = null
             PlaybackCommandBus.onPrevious = null
             PlaybackCommandBus.onNativeTrackChanged = null
+            PlaybackCommandBus.onPlaybackStatsChanged = null
             PlaybackCommandBus.isPlayingProvider = null
             PlaybackCommandBus.metadataProvider = null
         }
@@ -1815,6 +2130,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
                         repeatMode = repeatMode,
+                        isFavorite = currentTrack?.uri?.toString()?.let { it in favoriteUris } == true,
+                        onToggleFavorite = {
+                            currentTrack?.uri?.toString()?.let { toggleFavorite(it) }
+                        },
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
                         durationSeconds = durationSeconds,
@@ -1886,10 +2205,20 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         currentSubtitle = currentSubtitle,
                         isPlaying = isPlaying,
                         spectrumLevels = spectrumLevels,
+                        favoriteUris = favoriteUris,
+                        playbackStats = playbackLibraryStats.tracks,
+                        recentHistory = playbackLibraryStats.history,
+                        onToggleFavorite = { toggleFavorite(it) },
                         userPlaylists = userPlaylists,
                         onCreatePlaylist = { createPlaylist(it) },
                         onRenamePlaylist = { id, name -> renamePlaylist(id, name) },
                         onDeletePlaylist = { deletePlaylist(it) },
+                        onImportPlaylist = { importPlaylistLauncher.launch(arrayOf("audio/x-mpegurl", "application/x-mpegurl", "text/plain")) },
+                        onExportPlaylist = { playlist ->
+                            pendingExportPlaylist = playlist
+                            val safeName = playlist.name.replace(Regex("""[\\/:*?"<>|]"""), "_")
+                            exportPlaylistLauncher.launch("$safeName.m3u")
+                        },
                         onAddTrackToPlaylist = { id, uri -> addTrackToPlaylist(id, uri) },
                         onRemoveTrackFromPlaylist = { id, uri -> removeTrackFromPlaylist(id, uri) },
                         dspGain = dspGain,
@@ -1965,6 +2294,9 @@ private fun BlurLibraryDrawer(
         Triple(LibrarySection.GENRE, Icons.Outlined.Audiotrack, "Género"),
         Triple(LibrarySection.YEARS, Icons.Outlined.CalendarToday, "Años"),
         Triple(LibrarySection.PLAYLISTS, Icons.Outlined.QueueMusic, "Listas de reproducción"),
+        Triple(LibrarySection.FAVORITES, Icons.Outlined.Favorite, "Favoritas"),
+        Triple(LibrarySection.RECENTLY_PLAYED, Icons.Outlined.History, "Reproducidas recientemente"),
+        Triple(LibrarySection.MOST_PLAYED, Icons.Outlined.Leaderboard, "Más escuchadas"),
         Triple(LibrarySection.FOLDERS, Icons.Outlined.FolderOpen, "Carpetas"),
         Triple(LibrarySection.AUDIO_STUDIO, Icons.Outlined.GraphicEq, "Ecualizador y Audio")
     )
@@ -2184,6 +2516,8 @@ private fun ExpandedNowPlayingScreen(
     isPlaying: Boolean,
     isShuffle: Boolean,
     repeatMode: Int,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     progress: Float,
     elapsedSeconds: Double,
     durationSeconds: Double,
@@ -2259,6 +2593,14 @@ private fun ExpandedNowPlayingScreen(
                 textAlign = TextAlign.Center
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                CleanTouchBox(size = 36.dp, onClick = onToggleFavorite) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Quitar de Favoritos" else "Agregar a Favoritos",
+                        tint = if (isFavorite) Color(0xFFFF5C78) else TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 CleanTouchBox(size = 36.dp, onClick = { showQueue = true }) {
                     Icon(
                         imageVector = Icons.Outlined.QueueMusic,
@@ -2751,6 +3093,8 @@ private fun UserPlaylistsPanel(
     onCreatePlaylist: (String) -> Boolean,
     onRenamePlaylist: (String, String) -> Boolean,
     onDeletePlaylist: (String) -> Boolean,
+    onImportPlaylist: () -> Unit,
+    onExportPlaylist: (UserPlaylist) -> Unit,
     onAddTrack: (String, String) -> Boolean,
     onRemoveTrack: (String, String) -> Boolean,
     onPlayTrackList: (List<LibraryTrack>, Int) -> Unit
@@ -2768,14 +3112,24 @@ private fun UserPlaylistsPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (selectedPlaylist == null) {
-            Button(
-                onClick = { showCreateDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Crear lista de reproducción")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { showCreateDialog = true },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Crear lista")
+                }
+                OutlinedButton(
+                    onClick = onImportPlaylist,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Outlined.FileOpen, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Importar M3U")
+                }
             }
             if (playlists.isEmpty()) {
                 Box(
@@ -2863,6 +3217,14 @@ private fun UserPlaylistsPanel(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onExportPlaylist(selectedPlaylist) },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.FileDownload, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Exportar M3U")
+                }
                 Button(
                     onClick = { showAddTracks = true },
                     shape = RoundedCornerShape(12.dp),
@@ -3443,10 +3805,16 @@ private fun CollapsedHomeWithPillPlayer(
     currentSubtitle: String,
     isPlaying: Boolean,
     spectrumLevels: List<Float>,
+    favoriteUris: Set<String>,
+    playbackStats: Map<String, TrackPlayStats>,
+    recentHistory: List<PlayedTrackEvent>,
+    onToggleFavorite: (String) -> Boolean,
     userPlaylists: List<UserPlaylist>,
     onCreatePlaylist: (String) -> Boolean,
     onRenamePlaylist: (String, String) -> Boolean,
     onDeletePlaylist: (String) -> Boolean,
+    onImportPlaylist: () -> Unit,
+    onExportPlaylist: (UserPlaylist) -> Unit,
     onAddTrackToPlaylist: (String, String) -> Boolean,
     onRemoveTrackFromPlaylist: (String, String) -> Boolean,
     dspGain: Float,
@@ -3472,10 +3840,27 @@ private fun CollapsedHomeWithPillPlayer(
     var showSearchBar by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
 
-    val filteredTracks = remember(tracks, searchQuery, selectedCategoryFilter) {
+    val sectionTracks = remember(tracks, activeSection, favoriteUris, playbackStats, recentHistory) {
+        when (activeSection) {
+            LibrarySection.FAVORITES -> tracks.filter { it.uri.toString() in favoriteUris }
+            LibrarySection.RECENTLY_PLAYED -> {
+                val byUri = tracks.associateBy { it.uri.toString() }
+                recentHistory.mapNotNull { byUri[it.uri] }
+            }
+            LibrarySection.MOST_PLAYED -> tracks
+                .filter { (playbackStats[it.uri.toString()]?.playCount ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<LibraryTrack> { playbackStats[it.uri.toString()]?.playCount ?: 0 }
+                        .thenByDescending { playbackStats[it.uri.toString()]?.lastPlayedAt ?: 0L }
+                )
+            else -> tracks
+        }
+    }
+
+    val filteredTracks = remember(sectionTracks, searchQuery, selectedCategoryFilter) {
         val byCategory = if (selectedCategoryFilter != null) {
             val (sec, catName) = selectedCategoryFilter
-            tracks.filter { track ->
+            sectionTracks.filter { track ->
                 when (sec) {
                     LibrarySection.ARTISTS -> (track.artist.ifBlank { "Artista desconocido" }) == catName
                     LibrarySection.ALBUMS -> (track.album.ifBlank { "Álbum desconocido" }) == catName
@@ -3486,7 +3871,7 @@ private fun CollapsedHomeWithPillPlayer(
                 }
             }
         } else {
-            tracks
+            sectionTracks
         }
 
         if (searchQuery.isBlank()) {
@@ -3749,6 +4134,8 @@ private fun CollapsedHomeWithPillPlayer(
                     onCreatePlaylist = onCreatePlaylist,
                     onRenamePlaylist = onRenamePlaylist,
                     onDeletePlaylist = onDeletePlaylist,
+                    onImportPlaylist = onImportPlaylist,
+                    onExportPlaylist = onExportPlaylist,
                     onAddTrack = onAddTrackToPlaylist,
                     onRemoveTrack = onRemoveTrackFromPlaylist,
                     onPlayTrackList = onPlayTrackList
@@ -3945,7 +4332,21 @@ private fun CollapsedHomeWithPillPlayer(
                     }
                 }
             } else {
-                if (filteredTracks.isEmpty()) {
+                if (filteredTracks.isEmpty() && activeSection in setOf(
+                        LibrarySection.FAVORITES,
+                        LibrarySection.RECENTLY_PLAYED,
+                        LibrarySection.MOST_PLAYED
+                    )
+                ) {
+                    val emptyMessage = when (activeSection) {
+                        LibrarySection.FAVORITES -> "Todavía no has marcado canciones como favoritas."
+                        LibrarySection.RECENTLY_PLAYED -> "Las canciones que reproduzcas aparecerán aquí."
+                        else -> "Aún no hay canciones reproducidas para contar."
+                    }
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(emptyMessage, color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
+                    }
+                } else if (filteredTracks.isEmpty()) {
                     EmptyLibraryPlaceholder(
                         message = "Toca aquí para elegir las carpetas que quieres escanear y reproducir",
                         onPickFolder = onPickFolder
@@ -3956,7 +4357,7 @@ private fun CollapsedHomeWithPillPlayer(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 100.dp)
                     ) {
-                        itemsIndexed(filteredTracks, key = { _, item -> item.uri.toString() }) { index, item ->
+                        itemsIndexed(filteredTracks, key = { index, item -> "${item.uri}-$index" }) { index, item ->
                             val isCurrent = currentTrack?.uri?.toString() == item.uri.toString()
                             val itemFormat = remember(
                                 item.uri,
@@ -3989,11 +4390,16 @@ private fun CollapsedHomeWithPillPlayer(
                                 item.inspectionUnavailable -> "No se pudo verificar el archivo"
                                 else -> null
                             }
-                            val detailText = remember(item) {
+                            val playCount = playbackStats[item.uri.toString()]?.playCount ?: 0
+                            val detailText = remember(item, playCount) {
                                 val metaLine = listOf(item.artist, item.album)
                                     .filter { it.isNotBlank() }
                                     .joinToString(" • ")
-                                if (metaLine.isNotBlank()) metaLine else "64-Bit Float"
+                                buildList {
+                                    if (metaLine.isNotBlank()) add(metaLine)
+                                    if (playCount > 0) add("$playCount reproducciones")
+                                    if (isEmpty()) add("64-Bit Float")
+                                }.joinToString(" • ")
                             }
                             Row(
                                 modifier = Modifier
@@ -4066,6 +4472,28 @@ private fun CollapsedHomeWithPillPlayer(
                                         modifier = Modifier.size(19.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                IconButton(
+                                    onClick = { onToggleFavorite(item.uri.toString()) },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.uri.toString() in favoriteUris) {
+                                            Icons.Outlined.Favorite
+                                        } else {
+                                            Icons.Outlined.FavoriteBorder
+                                        },
+                                        contentDescription = if (item.uri.toString() in favoriteUris) {
+                                            "Quitar de Favoritos"
+                                        } else {
+                                            "Agregar a Favoritos"
+                                        },
+                                        tint = if (item.uri.toString() in favoriteUris) {
+                                            Color(0xFFFF5C78)
+                                        } else {
+                                            TextSecondary
+                                        }
+                                    )
                                 }
                                 if (isCurrent) {
                                     MiniNowPlayingWave(isPlaying = isPlaying)
@@ -5092,6 +5520,9 @@ private object PlaybackCommandBus {
     var onNativeTrackChanged: ((Int) -> Unit)? = null
 
     @Volatile
+    var onPlaybackStatsChanged: ((PlaybackLibraryStats) -> Unit)? = null
+
+    @Volatile
     var isPlayingProvider: (() -> Boolean)? = null
 
     @Volatile
@@ -5332,6 +5763,15 @@ class AuraPlaybackService : Service() {
         handler.postDelayed(pending, HEADSET_MULTI_TAP_TIMEOUT_MS)
     }
 
+    private fun recordPlayedTrack(uri: String) {
+        val updated = recordTrackPlay(applicationContext, uri)
+        if (updated == null) {
+            android.util.Log.e("AuraPlaybackStats", "No se pudo registrar la reproducción de $uri")
+            return
+        }
+        handler.post { PlaybackCommandBus.onPlaybackStatsChanged?.invoke(updated) }
+    }
+
     private fun nativePositionSeconds(): Double = try {
         AudioBridge.nativeGetPositionSeconds()
     } catch (_: Throwable) {
@@ -5458,6 +5898,7 @@ class AuraPlaybackService : Service() {
                 PlaybackStateHolder.index = idx
                 PlaybackStateHolder.elapsed = 0.0
                 PlaybackStateHolder.wasPlaying = true
+                track?.uri?.toString()?.let(::recordPlayedTrack)
                 PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
                 AudioBridge.nativeSetCurrentQueueIndex(idx)
                 preloadNextFromPlaybackState(appContext)
@@ -5521,6 +5962,7 @@ class AuraPlaybackService : Service() {
             if (onTrackChanged != null) {
                 onTrackChanged(changedIndex)
             } else {
+                PlaybackStateHolder.queueUris.getOrNull(changedIndex)?.let(::recordPlayedTrack)
                 val requestGeneration = preloadRequestGeneration.incrementAndGet()
                 Thread {
                     preloadNextFromPlaybackState(applicationContext, requestGeneration)
