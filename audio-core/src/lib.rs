@@ -135,6 +135,8 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     mut env: JNIEnv,
     _class: JClass,
     path: JString,
+    cue_start_seconds: jdouble,
+    cue_end_seconds: jdouble,
 ) -> jboolean {
     let rust_path = match env.get_string(&path) {
         Ok(path) => path,
@@ -165,7 +167,13 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     };
     drop(pending_player);
 
-    let new_player = match SymphoniaRingPlayer::open_file(&path_str, 262_144) {
+    let segment_end = (cue_end_seconds != -1.0).then_some(cue_end_seconds);
+    let new_player = match SymphoniaRingPlayer::open_file_segment(
+        &path_str,
+        262_144,
+        cue_start_seconds,
+        segment_end,
+    ) {
         Ok(player) => player,
         Err(e) => {
             set_last_engine_error(e);
@@ -244,6 +252,8 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePreloadNext(
     path: JString,
     queue_index: jint,
     crossfade_allowed: jboolean,
+    cue_start_seconds: jdouble,
+    cue_end_seconds: jdouble,
 ) -> jboolean {
     if queue_index < 0 {
         return JNI_FALSE;
@@ -274,7 +284,13 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePreloadNext(
     state
         .preloaded_queue_index
         .store(-1, Ordering::Release);
-    let next_player = match SymphoniaRingPlayer::open_file(&path, 262_144) {
+    let segment_end = (cue_end_seconds != -1.0).then_some(cue_end_seconds);
+    let next_player = match SymphoniaRingPlayer::open_file_segment(
+        &path,
+        262_144,
+        cue_start_seconds,
+        segment_end,
+    ) {
         Ok(player) => player,
         Err(error) => {
             log::warn!("Aura audio: no se pudo precargar la siguiente pista: {error}");

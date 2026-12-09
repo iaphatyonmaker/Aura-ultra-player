@@ -167,7 +167,7 @@ private val GoldStaticBrush = Brush.linearGradient(
 )
 private val EqBandLabels = listOf("31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
 
-private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma")
+private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma", "dsf", "dff")
 private val preloadRequestGeneration = AtomicLong()
 private val preloadOperationLock = Any()
 
@@ -219,6 +219,7 @@ private data class LyricsDocument(
 
 private data class LibraryTrack(
     val uri: Uri,
+    val sourceUri: Uri = uri,
     val folderUri: Uri,
     val folderName: String,
     val isExternalStorage: Boolean,
@@ -237,7 +238,12 @@ private data class LibraryTrack(
     val bitDepth: Int = 0,
     val isDamaged: Boolean = false,
     val suspiciousHiRes: Boolean = false,
-    val inspectionUnavailable: Boolean = false
+    val inspectionUnavailable: Boolean = false,
+    val cueSheetUri: Uri? = null,
+    val cueSheetFileSize: Long = 0L,
+    val cueSheetLastModified: Long = 0L,
+    val cueStartSeconds: Double = 0.0,
+    val cueEndSeconds: Double? = null
 )
 
 private fun parseLyrics(text: String): LyricsDocument? {
@@ -307,7 +313,7 @@ private suspend fun loadLyrics(context: Context, track: LibraryTrack): LyricsDoc
         }
         parseLyrics(sidecar.orEmpty())?.let { return@withContext it }
         if (!AudioBridge.isNativeLibraryLoaded()) return@withContext null
-        val tempFile = prepareAudioFileForRust(context, track.uri, track.fileName)
+        val tempFile = prepareAudioFileForRust(context, track.sourceUri, track.fileName)
             ?: return@withContext null
         try {
             parseLyrics(AudioBridge.nativeExtractLyrics(tempFile.absolutePath))
@@ -444,6 +450,7 @@ private object BackgroundLibraryManager {
         for (t in list) {
             val obj = JSONObject().apply {
                 put("uri", t.uri.toString())
+                put("sourceUri", t.sourceUri.toString())
                 put("folderUri", t.folderUri.toString())
                 put("lyricsUri", t.lyricsUri?.toString())
                 put("folderName", t.folderName)
@@ -462,6 +469,11 @@ private object BackgroundLibraryManager {
                 put("isDamaged", t.isDamaged)
                 put("suspiciousHiRes", t.suspiciousHiRes)
                 put("inspectionUnavailable", t.inspectionUnavailable)
+                put("cueSheetUri", t.cueSheetUri?.toString())
+                put("cueSheetFileSize", t.cueSheetFileSize)
+                put("cueSheetLastModified", t.cueSheetLastModified)
+                put("cueStartSeconds", t.cueStartSeconds)
+                t.cueEndSeconds?.let { put("cueEndSeconds", it) }
             }
             arr.put(obj)
         }
@@ -482,6 +494,7 @@ private object BackgroundLibraryManager {
                 loaded.add(
                     LibraryTrack(
                         uri = uri,
+                        sourceUri = Uri.parse(obj.optString("sourceUri").ifBlank { uri.toString() }),
                         folderUri = folderUri,
                         lyricsUri = obj.optString("lyricsUri").takeIf { it.isNotBlank() }?.let(Uri::parse),
                         folderName = obj.optString("folderName", "Carpeta"),
@@ -500,7 +513,15 @@ private object BackgroundLibraryManager {
                         bitDepth = obj.optInt("bitDepth", 0),
                         isDamaged = obj.optBoolean("isDamaged", false),
                         suspiciousHiRes = obj.optBoolean("suspiciousHiRes", false),
-                        inspectionUnavailable = obj.optBoolean("inspectionUnavailable", false)
+                        inspectionUnavailable = obj.optBoolean("inspectionUnavailable", false),
+                        cueSheetUri = obj.optString("cueSheetUri")
+                            .takeIf { it.isNotBlank() }
+                            ?.let(Uri::parse),
+                        cueSheetFileSize = obj.optLong("cueSheetFileSize", 0L),
+                        cueSheetLastModified = obj.optLong("cueSheetLastModified", 0L),
+                        cueStartSeconds = obj.optDouble("cueStartSeconds", 0.0),
+                        cueEndSeconds = obj.optDouble("cueEndSeconds", Double.NaN)
+                            .takeIf { it.isFinite() }
                     )
                 )
             }
@@ -541,6 +562,108 @@ private data class PlaybackLibraryStats(
 )
 
 private data class M3uEntry(val location: String, val displayName: String?)
+
+private data class CueTrackDefinition(
+    val fileName: String,
+    val number: Int,
+    val isAudio: Boolean,
+    val title: String?,
+    val performer: String?,
+    val index01Frames: Long?
+)
+
+private data class CueSheet(
+    val albumTitle: String?,
+    val albumPerformer: String?,
+    val tracks: List<CueTrackDefinition>
+)
+
+private data class MutableCueTrack(
+    val fileName: String,
+    val number: Int,
+    val isAudio: Boolean,
+    var title: String? = null,
+    var performer: String? = null,
+    var index01Frames: Long? = null
+)
+
+private fun parseCueSheet(text: String): CueSheet {
+    var sourceFile = ""
+    var albumTitle: String? = null
+    var albumPerformer: String? = null
+    var activeTrack: MutableCueTrack? = null
+    val tracks = mutableListOf<MutableCueTrack>()
+
+    text.removePrefix("\uFEFF").lineSequence().forEach { rawLine ->
+        val line = rawLine.trim()
+        if (line.isEmpty()) return@forEach
+        val commandEnd = line.indexOfFirst { it.isWhitespace() }
+        val command = (if (commandEnd < 0) line else line.substring(0, commandEnd))
+            .uppercase(Locale.ROOT)
+        val value = if (commandEnd < 0) "" else line.substring(commandEnd).trim()
+        when (command) {
+            "FILE" -> {
+                sourceFile = if (value.startsWith('"')) {
+                    value.drop(1).substringBefore('"')
+                } else {
+                    value.substringBefore(' ')
+                }
+            }
+            "TRACK" -> {
+                val parts = value.split(Regex("\\s+"), limit = 2)
+                val number = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
+                activeTrack = MutableCueTrack(
+                    fileName = sourceFile,
+                    number = number,
+                    isAudio = parts.getOrNull(1).equals("AUDIO", ignoreCase = true)
+                )
+                tracks += activeTrack
+            }
+            "TITLE" -> {
+                val title = value.removeSurrounding("\"").takeIf { it.isNotBlank() }
+                if (activeTrack == null) albumTitle = title else activeTrack?.title = title
+            }
+            "PERFORMER" -> {
+                val performer = value.removeSurrounding("\"").takeIf { it.isNotBlank() }
+                if (activeTrack == null) albumPerformer = performer else activeTrack?.performer = performer
+            }
+            "INDEX" -> {
+                val parts = value.split(Regex("\\s+"), limit = 2)
+                if (parts.getOrNull(0) == "01") {
+                    activeTrack?.index01Frames = parts.getOrNull(1)?.let(::parseCueTimeFrames)
+                }
+            }
+        }
+    }
+
+    return CueSheet(
+        albumTitle = albumTitle,
+        albumPerformer = albumPerformer,
+        tracks = tracks.map {
+            CueTrackDefinition(
+                fileName = it.fileName,
+                number = it.number,
+                isAudio = it.isAudio,
+                title = it.title,
+                performer = it.performer,
+                index01Frames = it.index01Frames
+            )
+        }
+    )
+}
+
+private fun parseCueTimeFrames(value: String): Long? {
+    val parts = value.split(':')
+    if (parts.size != 3) return null
+    val minutes = parts[0].toLongOrNull() ?: return null
+    val seconds = parts[1].toLongOrNull() ?: return null
+    val frames = parts[2].toLongOrNull() ?: return null
+    if (minutes < 0 || seconds !in 0L..59L || frames !in 0L..74L) return null
+    if (minutes > Long.MAX_VALUE / 4_500L) return null
+    val totalSeconds = minutes * 60L + seconds
+    if (totalSeconds > (Long.MAX_VALUE - frames) / 75L) return null
+    return totalSeconds * 75L + frames
+}
 
 private val playbackStatsLock = Any()
 
@@ -1346,7 +1469,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackStateHolder.shuffle = isShuffle
         PlaybackStateHolder.dspGain = dspGain
         val engineLoaded = withContext(Dispatchers.IO) {
-            val loaded = loadTrackInRust(context, track.uri)
+            val loaded = loadTrackInRust(context, track)
             if (loaded) {
                 AudioBridge.nativeSetCurrentQueueIndex(saved.index)
                 AudioBridge.nativeSeekToSeconds(saved.elapsed)
@@ -1365,7 +1488,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             sampleRateHz = AudioBridge.nativeGetSampleRate()
             bitDepth = AudioBridge.nativeGetBitDepth()
             realFormat = AudioBridge.nativeGetCodecName()
-            trackFormat = detectAudioFormat(context, track.uri, track.fileName)
+            trackFormat = detectAudioFormat(context, track.sourceUri, track.fileName)
         }
         if (engineLoaded && saved.wasPlaying) {
             AudioBridge.nativePlay()
@@ -1744,7 +1867,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             synchronized(playLoadLock) {
                 if (generation != playRequestGeneration) return@Thread
                 tracePlaybackStep(appContext, "Leyendo el archivo ($trackName)")
-                val loaded = loadTrackInRust(appContext, trackUri)
+                val loaded = loadTrackInRust(appContext, trackWithArt)
                 if (generation != playRequestGeneration) return@Thread
                 if (loaded) {
                     AudioBridge.nativeSetCurrentQueueIndex(idx)
@@ -1772,7 +1895,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     sampleRateHz = AudioBridge.nativeGetSampleRate()
                     bitDepth = AudioBridge.nativeGetBitDepth()
                     realFormat = AudioBridge.nativeGetCodecName()
-                    trackFormat = detectAudioFormat(appContext, trackUri, trackName)
+                    trackFormat = detectAudioFormat(appContext, trackWithArt.sourceUri, trackName)
                     setPlaybackPlaying(true)
                 } else {
                     clearPlaybackTrace(appContext)
@@ -1834,7 +1957,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         sampleRateHz = AudioBridge.nativeGetSampleRate()
         bitDepth = AudioBridge.nativeGetBitDepth()
         realFormat = AudioBridge.nativeGetCodecName()
-        trackFormat = detectAudioFormat(context, track.uri, track.fileName)
+        trackFormat = detectAudioFormat(context, track.sourceUri, track.fileName)
         finishedTrackHandled = false
         PlaybackStateHolder.index = index
         PlaybackStateHolder.elapsed = 0.0
@@ -2076,7 +2199,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     permits.withPermit {
                         val key = artworkCacheKey(track.uri.toString(), 256)
                         if (ArtworkMemoryCache.get(key) == null) {
-                            loadArtworkFromDisk(context, track.uri, maxDim = 256)?.let {
+                            loadArtworkFromDisk(context, track.sourceUri, maxDim = 256)?.let {
                                 ArtworkMemoryCache.put(key, it)
                             }
                         }
@@ -4571,7 +4694,7 @@ private fun CollapsedHomeWithPillPlayer(
                                 item.bitDepth
                             ) {
                                 if (item.codecName.isBlank()) {
-                                    detectAudioFormat(context, item.uri, item.fileName)
+                                    detectAudioFormat(context, item.sourceUri, item.fileName)
                                 } else {
                                     buildList {
                                         add(item.codecName)
@@ -5223,6 +5346,25 @@ private fun getFolderDisplayName(context: Context, folderUri: Uri): String {
     return docId?.substringAfterLast('/')?.substringAfterLast(':') ?: "Carpeta"
 }
 
+private fun readCueSheetText(context: Context, document: DocumentFile): String? {
+    return try {
+        val input = context.contentResolver.openInputStream(document.uri) ?: return null
+        input.bufferedReader().use { reader ->
+            val text = StringBuilder()
+            val buffer = CharArray(8_192)
+            while (text.length < 512 * 1024) {
+                val count = reader.read(buffer, 0, minOf(buffer.size, 512 * 1024 - text.length))
+                if (count < 0) break
+                text.append(buffer, 0, count)
+            }
+            text.toString()
+        }
+    } catch (error: Exception) {
+        android.util.Log.w("AuraScanner", "No se pudo leer una hoja CUE", error)
+        null
+    }
+}
+
 private suspend fun scanAllowedFolders(
     context: Context,
     folders: List<Uri>,
@@ -5231,13 +5373,22 @@ private suspend fun scanAllowedFolders(
 ): List<LibraryTrack> = withContext(Dispatchers.IO) {
     data class FoundFile(
         val uri: Uri,
+        val sourceUri: Uri = uri,
         val folderUri: Uri,
         val folderName: String,
         val isExternal: Boolean,
         val fileName: String,
         val lyricsUri: Uri?,
         val fileSize: Long,
-        val lastModified: Long
+        val lastModified: Long,
+        val cueTitle: String? = null,
+        val cuePerformer: String? = null,
+        val cueAlbum: String? = null,
+        val cueSheetUri: Uri? = null,
+        val cueSheetFileSize: Long = 0L,
+        val cueSheetLastModified: Long = 0L,
+        val cueStartSeconds: Double = 0.0,
+        val cueEndSeconds: Double? = null
     )
 
     val found = mutableListOf<FoundFile>()
@@ -5253,6 +5404,14 @@ private suspend fun scanAllowedFolders(
         if (!doc.exists() || !doc.canRead()) return
         if (doc.isDirectory) {
             val children = doc.listFiles()
+            fun isAudioFile(file: DocumentFile): Boolean {
+                if (!file.isFile) return false
+                val name = file.name ?: return false
+                val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                return ext in AudioExtensions ||
+                    file.type?.startsWith("audio/", ignoreCase = true) == true
+            }
+
             val lyricsByTrack = mutableMapOf<String, Uri>()
             children.filter { it.isFile && it.name?.endsWith(".lrc", true) == true }
                 .sortedBy { it.name?.lowercase(Locale.ROOT) }
@@ -5265,7 +5424,82 @@ private suspend fun scanAllowedFolders(
                     )
                     lyricsByTrack.putIfAbsent(audioName.lowercase(Locale.ROOT), lyricFile.uri)
             }
+            val audioFiles = children.filter(::isAudioFile)
+            val audioByName = audioFiles.mapNotNull { audio ->
+                audio.name?.let { it.lowercase(Locale.ROOT) to audio }
+            }.toMap()
+            val cueCoveredSources = mutableSetOf<String>()
+            children.filter { it.isFile && it.name?.endsWith(".cue", true) == true }
+                .forEach { cueDocument ->
+                    val cueName = cueDocument.name ?: return@forEach
+                    val cueText = readCueSheetText(context, cueDocument)
+                    if (cueText == null) {
+                        android.util.Log.w("AuraScanner", "No se pudo leer la hoja CUE $cueName")
+                        return@forEach
+                    }
+                    val cue = parseCueSheet(cueText)
+                    val tracksBySource = cue.tracks
+                        .asSequence()
+                        .filter { it.isAudio && it.index01Frames != null && it.fileName.isNotBlank() }
+                        .groupBy {
+                            it.fileName.replace('\\', '/')
+                                .substringAfterLast('/')
+                                .lowercase(Locale.ROOT)
+                        }
+                    tracksBySource.forEach sourceTracks@{ (sourceName, cueTracks) ->
+                        val source = audioByName[sourceName] ?: return@sourceTracks
+                        val sourceUri = source.uri.toString()
+                        if (sourceUri in cueCoveredSources) return@sourceTracks
+                        val sourceFileName = source.name ?: return@sourceTracks
+                        val ordered = cueTracks.sortedBy { it.index01Frames }
+                        val virtualTracks = ordered.mapIndexedNotNull { index, cueTrack ->
+                            val startFrames = cueTrack.index01Frames ?: return@mapIndexedNotNull null
+                            val startSeconds = startFrames / 75.0
+                            val endSeconds = ordered.getOrNull(index + 1)
+                                ?.index01Frames
+                                ?.div(75.0)
+                            if (endSeconds != null && endSeconds <= startSeconds) {
+                                return@mapIndexedNotNull null
+                            }
+                            val logicalUri = source.uri.buildUpon()
+                                .appendQueryParameter(
+                                    "aura_cue",
+                                    "${cueDocument.uri}#${cueTrack.number}"
+                                )
+                                .build()
+                            if (!seenUris.add(logicalUri.toString())) {
+                                return@mapIndexedNotNull null
+                            }
+                            val sourceBaseName = sourceFileName.substringBeforeLast('.', sourceFileName)
+                            FoundFile(
+                                uri = logicalUri,
+                                sourceUri = source.uri,
+                                folderUri = folderUri,
+                                folderName = folderName,
+                                isExternal = isExternal,
+                                fileName = sourceFileName,
+                                lyricsUri = lyricsByTrack[sourceBaseName.lowercase(Locale.ROOT)],
+                                fileSize = source.length(),
+                                lastModified = source.lastModified(),
+                                cueTitle = cueTrack.title
+                                    ?: "${cueTrack.number.toString().padStart(2, '0')} - $sourceBaseName",
+                                cuePerformer = cueTrack.performer ?: cue.albumPerformer,
+                                cueAlbum = cue.albumTitle,
+                                cueSheetUri = cueDocument.uri,
+                                cueSheetFileSize = cueDocument.length(),
+                                cueSheetLastModified = cueDocument.lastModified(),
+                                cueStartSeconds = startSeconds,
+                                cueEndSeconds = endSeconds
+                            )
+                        }
+                        if (virtualTracks.isNotEmpty()) {
+                            found.addAll(virtualTracks)
+                            cueCoveredSources += sourceUri
+                        }
+                    }
+                }
             for (child in children) {
+                if (child.isFile && child.uri.toString() in cueCoveredSources) continue
                 walkDocument(child, folderUri, folderName, isExternal, lyricsByTrack)
             }
         } else if (doc.isFile) {
@@ -5278,14 +5512,14 @@ private suspend fun scanAllowedFolders(
                     val trackBaseName = fileName.substringBeforeLast('.', fileName).lowercase(Locale.ROOT)
                     found.add(
                         FoundFile(
-                            doc.uri,
-                            folderUri,
-                            folderName,
-                            isExternal,
-                            fileName,
-                            siblingLyrics[trackBaseName],
-                            doc.length(),
-                            doc.lastModified()
+                            uri = doc.uri,
+                            folderUri = folderUri,
+                            folderName = folderName,
+                            isExternal = isExternal,
+                            fileName = fileName,
+                            lyricsUri = siblingLyrics[trackBaseName],
+                            fileSize = doc.length(),
+                            lastModified = doc.lastModified()
                         )
                     )
                 }
@@ -5319,28 +5553,41 @@ private suspend fun scanAllowedFolders(
                         cached.fileSize == f.fileSize &&
                         cached.lastModified == f.lastModified &&
                         cached.fileName == f.fileName &&
+                        cached.sourceUri == f.sourceUri &&
+                        cached.cueSheetUri == f.cueSheetUri &&
+                        cached.cueSheetFileSize == f.cueSheetFileSize &&
+                        cached.cueSheetLastModified == f.cueSheetLastModified &&
+                        cached.cueStartSeconds == f.cueStartSeconds &&
+                        cached.cueEndSeconds == f.cueEndSeconds &&
                         !cached.inspectionUnavailable
                     ) {
                         return@withPermit cached.copy(
                             folderUri = f.folderUri,
                             lyricsUri = f.lyricsUri,
                             folderName = f.folderName,
-                            isExternalStorage = f.isExternal
+                            isExternalStorage = f.isExternal,
+                            sourceUri = f.sourceUri,
+                            cueSheetUri = f.cueSheetUri,
+                            cueSheetFileSize = f.cueSheetFileSize,
+                            cueSheetLastModified = f.cueSheetLastModified,
+                            cueStartSeconds = f.cueStartSeconds,
+                            cueEndSeconds = f.cueEndSeconds
                         )
                     }
 
-                    val meta = extractTrackMetadata(context, f.uri, f.fileName)
-                    val inspection = inspectAudioFile(context, f.uri, f.fileName)
+                    val meta = extractTrackMetadata(context, f.sourceUri, f.fileName)
+                    val inspection = inspectAudioFile(context, f.sourceUri, f.fileName)
                     LibraryTrack(
                         uri = f.uri,
+                        sourceUri = f.sourceUri,
                         folderUri = f.folderUri,
                         lyricsUri = f.lyricsUri,
                         folderName = f.folderName,
                         isExternalStorage = f.isExternal,
                         fileName = f.fileName,
-                        title = meta.title,
-                        artist = meta.artist,
-                        album = meta.album,
+                        title = f.cueTitle ?: meta.title,
+                        artist = f.cuePerformer ?: meta.artist,
+                        album = f.cueAlbum ?: meta.album,
                         genre = meta.genre,
                         year = meta.year,
                         artwork = meta.artwork,
@@ -5351,7 +5598,12 @@ private suspend fun scanAllowedFolders(
                         bitDepth = inspection.bitDepth,
                         isDamaged = inspection.isDamaged,
                         suspiciousHiRes = inspection.suspiciousHiRes,
-                        inspectionUnavailable = inspection.unavailable
+                        inspectionUnavailable = inspection.unavailable,
+                        cueSheetUri = f.cueSheetUri,
+                        cueSheetFileSize = f.cueSheetFileSize,
+                        cueSheetLastModified = f.cueSheetLastModified,
+                        cueStartSeconds = f.cueStartSeconds,
+                        cueEndSeconds = f.cueEndSeconds
                     )
                 }
             }
@@ -5433,12 +5685,12 @@ private fun rememberTrackArtwork(
         if (art != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             ArtworkMemoryCache.get(cacheKey)?.let { return@withContext it }
-            val fromDisk = loadArtworkFromDisk(context, track.uri, maxDim = maxDim)
+            val fromDisk = loadArtworkFromDisk(context, track.sourceUri, maxDim = maxDim)
             if (fromDisk != null) {
                 ArtworkMemoryCache.put(cacheKey, fromDisk)
                 return@withContext fromDisk
             }
-            if (allowExtract) extractTrackMetadata(context, track.uri, track.fileName).artwork else null
+            if (allowExtract) extractTrackMetadata(context, track.sourceUri, track.fileName).artwork else null
         }
         if (loaded != null && art == null) art = loaded
     }
@@ -5596,7 +5848,8 @@ private fun preloadNextTrack(
         return false
     }
     if (requestGeneration != preloadRequestGeneration.get()) return false
-    val tempFile = prepareAudioFileForRust(context, tracks[nextIndex].uri, tracks[nextIndex].fileName)
+    val nextTrack = tracks[nextIndex]
+    val tempFile = prepareAudioFileForRust(context, nextTrack.sourceUri, nextTrack.fileName)
         ?: run {
             clearPreloadedIfCurrent(requestGeneration)
             return false
@@ -5609,7 +5862,9 @@ private fun preloadNextTrack(
                 AudioBridge.nativePreloadNext(
                     tempFile.absolutePath,
                     nextIndex,
-                    crossfadeAllowed = !isContinuousAlbumPair(tracks[currentIndex], tracks[nextIndex])
+                    crossfadeAllowed = !isContinuousAlbumPair(tracks[currentIndex], nextTrack),
+                    cueStartSeconds = nextTrack.cueStartSeconds,
+                    cueEndSeconds = nextTrack.cueEndSeconds ?: -1.0
                 )
             }
         }
@@ -5669,13 +5924,18 @@ private fun clearPreloadedIfCurrent(requestGeneration: Long) {
     }
 }
 
-private fun loadTrackInRust(context: Context, uri: Uri): Boolean =
+private fun loadTrackInRust(context: Context, track: LibraryTrack): Boolean =
     synchronized(preloadOperationLock) {
         preloadRequestGeneration.incrementAndGet()
         if (AudioBridge.isNativeLibraryLoaded()) AudioBridge.nativeClearPreloaded()
-        val tempFile = prepareAudioFileForRust(context, uri) ?: return@synchronized false
+        val tempFile = prepareAudioFileForRust(context, track.sourceUri, track.fileName)
+            ?: return@synchronized false
         try {
-            AudioBridge.nativeLoadFile(tempFile.absolutePath)
+            AudioBridge.nativeLoadFile(
+                tempFile.absolutePath,
+                track.cueStartSeconds,
+                track.cueEndSeconds ?: -1.0
+            )
         } finally {
             tempFile.delete()
         }
@@ -6104,7 +6364,7 @@ class AuraPlaybackService : Service() {
             val track = uris.getOrNull(idx)?.let { byUri[it] }
             var loaded = false
             if (track != null) {
-                loaded = loadTrackInRust(appContext, track.uri)
+                loaded = loadTrackInRust(appContext, track)
             }
             if (loaded) {
                 PlaybackStateHolder.index = idx
@@ -6274,7 +6534,7 @@ class AuraPlaybackService : Service() {
         val artwork = if (uri != null && uri == cachedArtworkUri) {
             cachedArtwork
         } else {
-            val bmp = track?.let { loadArtworkFromDisk(applicationContext, it.uri, 512)?.asAndroidBitmap() }
+            val bmp = track?.let { loadArtworkFromDisk(applicationContext, it.sourceUri, 512)?.asAndroidBitmap() }
             cachedArtworkUri = uri
             cachedArtwork = bmp
             cachedRoundedUri = null

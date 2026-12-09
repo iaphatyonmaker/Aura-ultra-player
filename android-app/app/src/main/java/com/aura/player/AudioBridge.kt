@@ -30,10 +30,20 @@ object AudioBridge {
     external fun nativeGetLastError(): String
 
     @JvmStatic
-    external fun nativeLoadFile(path: String): Boolean
+    external fun nativeLoadFile(
+        path: String,
+        cueStartSeconds: Double,
+        cueEndSeconds: Double
+    ): Boolean
 
     @JvmStatic
-    external fun nativePreloadNext(path: String, queueIndex: Int, crossfadeAllowed: Boolean): Boolean
+    external fun nativePreloadNext(
+        path: String,
+        queueIndex: Int,
+        crossfadeAllowed: Boolean,
+        cueStartSeconds: Double,
+        cueEndSeconds: Double
+    ): Boolean
 
     @JvmStatic
     external fun nativeClearPreloaded()

@@ -14,6 +14,9 @@ ringbuf = "0.4"
 symphonia = { version = "0.5", features = ["all"] }
 log = "0.4"
 android_logger = "0.14"
+dsd-dst = "0.1.0"
+dsd-file = "0.1.0"
+dsd-pcm = "0.1.0"
 
 [profile.release]
 opt-level = 3
