@@ -67,6 +67,16 @@ object AudioBridge {
     external fun nativeExtractLyrics(path: String): String
 
     @JvmStatic
+    external fun nativeEditMetadata(
+        path: String,
+        title: String,
+        artist: String,
+        album: String,
+        year: String,
+        artworkPath: String
+    ): Boolean
+
+    @JvmStatic
     external fun nativePlay()
 
     @JvmStatic

@@ -10,6 +10,11 @@ use std::sync::{
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jdouble, jfloatArray, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use lofty::config::WriteOptions;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::picture::{Picture, PictureType};
+use lofty::tag::{ItemKey, Tag};
+use std::io::Cursor;
 
 use crate::decoder::{extract_lyrics, inspect_file, SymphoniaRingPlayer};
 use crate::output::{OboeEngine, PlaybackState, PreloadedPlayer, SPECTRUM_BAND_COUNT};
@@ -516,6 +521,126 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeExtractLyrics
         }
     };
     env.new_string(response).expect("new_string").into()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeEditMetadata<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    title: JString<'local>,
+    artist: JString<'local>,
+    album: JString<'local>,
+    year: JString<'local>,
+    artwork_path: JString<'local>,
+) -> jboolean {
+    let result = (|| -> Result<(), String> {
+        let path: String = env
+            .get_string(&path)
+            .map_err(|error| format!("No se pudo leer la ruta del audio: {error}"))?
+            .into();
+        let title: String = env
+            .get_string(&title)
+            .map_err(|error| format!("No se pudo leer el título: {error}"))?
+            .into();
+        let artist: String = env
+            .get_string(&artist)
+            .map_err(|error| format!("No se pudo leer el artista: {error}"))?
+            .into();
+        let album: String = env
+            .get_string(&album)
+            .map_err(|error| format!("No se pudo leer el álbum: {error}"))?
+            .into();
+        let year: String = env
+            .get_string(&year)
+            .map_err(|error| format!("No se pudo leer el año: {error}"))?
+            .into();
+        let artwork_path: String = env
+            .get_string(&artwork_path)
+            .map_err(|error| format!("No se pudo leer la ruta de la carátula: {error}"))?
+            .into();
+
+        edit_audio_metadata(
+            &path,
+            &title,
+            &artist,
+            &album,
+            &year,
+            (!artwork_path.is_empty()).then_some(artwork_path.as_str()),
+        )
+    })();
+
+    match result {
+        Ok(()) => JNI_TRUE,
+        Err(error) => {
+            log::error!("Aura metadata: no se pudieron editar las etiquetas: {error}");
+            JNI_FALSE
+        }
+    }
+}
+
+fn edit_audio_metadata(
+    path: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    year: &str,
+    artwork_path: Option<&str>,
+) -> Result<(), String> {
+    let mut tagged_file = lofty::read_from_path(path).map_err(|error| error.to_string())?;
+    let tag_type = tagged_file.primary_tag_type();
+    if !tagged_file.tag_support(tag_type).is_writable() {
+        return Err("el formato no permite escribir etiquetas".to_string());
+    }
+    if tagged_file.primary_tag().is_none() {
+        tagged_file.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged_file
+        .primary_tag_mut()
+        .ok_or_else(|| "no se pudo crear la etiqueta principal".to_string())?;
+
+    set_tag_text(tag, ItemKey::TrackTitle, title, "título")?;
+    set_tag_text(tag, ItemKey::TrackArtist, artist, "artista")?;
+    set_tag_text(tag, ItemKey::AlbumTitle, album, "álbum")?;
+
+    tag.remove_key(ItemKey::RecordingDate);
+    tag.remove_key(ItemKey::Year);
+    if !year.trim().is_empty()
+        && !tag.insert_text(ItemKey::RecordingDate, year.trim().to_string())
+        && !tag.insert_text(ItemKey::Year, year.trim().to_string())
+    {
+        return Err("el formato no admite el campo año".to_string());
+    }
+
+    if let Some(artwork_path) = artwork_path {
+        let bytes = std::fs::read(artwork_path).map_err(|error| error.to_string())?;
+        let mut picture = Picture::from_reader(&mut Cursor::new(bytes))
+            .map_err(|error| format!("carátula no válida: {error}"))?;
+        picture.set_pic_type(PictureType::CoverFront);
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(picture);
+    }
+
+    tagged_file
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|error| error.to_string())
+}
+
+fn set_tag_text(
+    tag: &mut Tag,
+    key: ItemKey,
+    value: &str,
+    field_name: &str,
+) -> Result<(), String> {
+    tag.remove_key(key);
+    if value.trim().is_empty() {
+        return Ok(());
+    }
+    if tag.insert_text(key, value.trim().to_string()) {
+        Ok(())
+    } else {
+        Err(format!("el formato no admite el campo {field_name}"))
+    }
 }
 
 #[no_mangle]

@@ -225,6 +225,13 @@ private data class TrackMetadata(
     val artwork: ImageBitmap?
 )
 
+private data class TrackMetadataOverride(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val year: String
+)
+
 private data class AudioInspection(
     val codecName: String = "",
     val sampleRateHz: Int = 0,
@@ -269,6 +276,14 @@ private data class LibraryTrack(
     val cueStartSeconds: Double = 0.0,
     val cueEndSeconds: Double? = null
 )
+
+private fun LibraryTrack.withMetadataOverride(override: TrackMetadataOverride?): LibraryTrack =
+    if (override == null) this else copy(
+        title = override.title,
+        artist = override.artist,
+        album = override.album,
+        year = override.year
+    )
 
 private fun parseLyrics(text: String): LyricsDocument? {
     val timestampPattern = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
@@ -374,6 +389,21 @@ private object BackgroundLibraryManager {
         val cached = loadCachedTracks(context.applicationContext)
         if (cached.isNotEmpty()) {
             _tracks.value = cached
+        }
+    }
+
+    fun replaceTrack(context: Context, updatedTrack: LibraryTrack) {
+        val appContext = context.applicationContext
+        synchronized(scanLock) {
+            scanGeneration += 1
+            scanJob?.cancel()
+            scanJob = null
+            _isScanning.value = false
+            val updated = _tracks.value.map { track ->
+                if (track.uri == updatedTrack.uri) updatedTrack else track
+            }
+            _tracks.value = updated
+            saveCachedTracks(appContext, updated)
         }
     }
 
@@ -554,6 +584,56 @@ private object BackgroundLibraryManager {
             emptyList()
         }
     }
+}
+
+private const val TRACK_METADATA_OVERRIDES_KEY = "track_metadata_overrides_v1"
+private val trackMetadataOverrideLock = Any()
+
+private fun loadTrackMetadataOverrides(context: Context): Map<String, TrackMetadataOverride> {
+    val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getString(TRACK_METADATA_OVERRIDES_KEY, null)
+        ?: return emptyMap()
+    return try {
+        val root = JSONObject(raw)
+        root.keys().asSequence().associateWith { uri ->
+            val entry = root.getJSONObject(uri)
+            TrackMetadataOverride(
+                title = entry.optString("title"),
+                artist = entry.optString("artist"),
+                album = entry.optString("album"),
+                year = entry.optString("year")
+            )
+        }
+    } catch (error: Exception) {
+        android.util.Log.w("AuraMetadata", "No se pudieron leer las etiquetas locales", error)
+        emptyMap()
+    }
+}
+
+private fun saveTrackMetadataOverride(
+    context: Context,
+    uri: Uri,
+    override: TrackMetadataOverride
+): Boolean = synchronized(trackMetadataOverrideLock) {
+    val prefs = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+    val overrides = loadTrackMetadataOverrides(context).toMutableMap()
+    overrides[uri.toString()] = override
+    val root = JSONObject()
+    overrides.forEach { (trackUri, metadata) ->
+        root.put(
+            trackUri,
+            JSONObject()
+                .put("title", metadata.title)
+                .put("artist", metadata.artist)
+                .put("album", metadata.album)
+                .put("year", metadata.year)
+        )
+    }
+    val saved = prefs.edit().putString(TRACK_METADATA_OVERRIDES_KEY, root.toString()).commit()
+    if (!saved) {
+        android.util.Log.e("AuraMetadata", "No se pudieron guardar las etiquetas locales de $uri")
+    }
+    saved
 }
 
 private data class SavedPlayback(
@@ -2197,6 +2277,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     }
 
     val importPlaylistScope = rememberCoroutineScope()
+    val metadataEditScope = rememberCoroutineScope()
     val importPlaylistLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -2804,7 +2885,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     permits.withPermit {
                         val key = artworkCacheKey(track.uri.toString(), 256)
                         if (ArtworkMemoryCache.get(key) == null) {
-                            loadArtworkFromDisk(context, track.sourceUri, maxDim = 256)?.let {
+                            (loadArtworkFromDisk(context, track.uri, maxDim = 256)
+                                ?: loadArtworkFromDisk(context, track.sourceUri, maxDim = 256))?.let {
                                 ArtworkMemoryCache.put(key, it)
                             }
                         }
@@ -3063,6 +3145,77 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         playbackStats = playbackLibraryStats.tracks,
                         recentHistory = playbackLibraryStats.history,
                         onToggleFavorite = { toggleFavorite(it) },
+                        onSaveTrackMetadata = { track, metadata, artworkBytes ->
+                            metadataEditScope.launch {
+                                try {
+                                    val (result, updatedTrack) = withContext(Dispatchers.IO) {
+                                        val editResult = persistTrackMetadataEdit(
+                                            context,
+                                            track,
+                                            metadata,
+                                            artworkBytes
+                                        )
+                                        val editedTrack = track.copy(
+                                            title = metadata.title,
+                                            artist = metadata.artist,
+                                            album = metadata.album,
+                                            year = metadata.year,
+                                            artwork = editResult.artwork ?: track.artwork
+                                        )
+                                        BackgroundLibraryManager.replaceTrack(context, editedTrack)
+                                        editResult to editedTrack
+                                    }
+                                    queue = queue.map { queued ->
+                                        if (queued.uri == track.uri) updatedTrack else queued
+                                    }
+                                    if (currentTrack?.uri == track.uri) {
+                                        currentTrack = updatedTrack
+                                    }
+                                    result.artwork?.let { artwork ->
+                                        ArtworkMemoryCache.put(
+                                            artworkCacheKey(track.uri.toString(), 256),
+                                            artwork
+                                        )
+                                        ArtworkMemoryCache.put(
+                                            artworkCacheKey(track.uri.toString(), 512),
+                                            artwork
+                                        )
+                                    }
+                                    if (allowedFolders.isNotEmpty()) {
+                                        BackgroundLibraryManager.startBackgroundScan(
+                                            context,
+                                            allowedFolders,
+                                            allowExternalStorage,
+                                            showFullBlockingSpinner = false
+                                        )
+                                    }
+                                    AuraPlaybackService.refreshFromState(context)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        when (result.sourceWrite) {
+                                            MetadataSourceWrite.WRITTEN ->
+                                                "Etiquetas guardadas en el archivo."
+                                            MetadataSourceWrite.FALLBACK ->
+                                                "Cambios guardados en Aura; el archivo no permitió escritura."
+                                            MetadataSourceWrite.RESTORE_FAILED ->
+                                                "Cambios locales guardados, pero no se pudo restaurar el archivo original."
+                                        },
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                } catch (error: Exception) {
+                                    android.util.Log.e(
+                                        "AuraMetadata",
+                                        "No se pudieron guardar los cambios de ${track.fileName}",
+                                        error
+                                    )
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "No se pudieron guardar los cambios: ${error.message ?: "error desconocido"}",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        },
                         userPlaylists = userPlaylists,
                         onCreatePlaylist = { createPlaylist(it) },
                         onRenamePlaylist = { id, name -> renamePlaylist(id, name) },
@@ -5017,6 +5170,7 @@ private fun CollapsedHomeWithPillPlayer(
     playbackStats: Map<String, TrackPlayStats>,
     recentHistory: List<PlayedTrackEvent>,
     onToggleFavorite: (String) -> Boolean,
+    onSaveTrackMetadata: (LibraryTrack, TrackMetadataOverride, ByteArray?) -> Unit,
     userPlaylists: List<UserPlaylist>,
     onCreatePlaylist: (String) -> Boolean,
     onRenamePlaylist: (String, String) -> Boolean,
@@ -5051,12 +5205,162 @@ private fun CollapsedHomeWithPillPlayer(
     onExpand: () -> Unit
 ) {
     val context = LocalContext.current
+    val editArtworkScope = rememberCoroutineScope()
+    var editingTrack by remember { mutableStateOf<LibraryTrack?>(null) }
+    var openTrackMenuUri by remember { mutableStateOf<String?>(null) }
+    var editTitle by remember(editingTrack?.uri) {
+        mutableStateOf(editingTrack?.title.orEmpty())
+    }
+    var editArtist by remember(editingTrack?.uri) {
+        mutableStateOf(editingTrack?.artist.orEmpty())
+    }
+    var editAlbum by remember(editingTrack?.uri) {
+        mutableStateOf(editingTrack?.album.orEmpty())
+    }
+    var editYear by remember(editingTrack?.uri) {
+        mutableStateOf(editingTrack?.year.orEmpty())
+    }
+    var editArtworkBytes by remember(editingTrack?.uri) {
+        mutableStateOf<ByteArray?>(null)
+    }
+    var editArtwork by remember(editingTrack?.uri) {
+        mutableStateOf(editingTrack?.artwork)
+    }
+    val editArtworkPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { imageUri ->
+        if (imageUri != null) {
+            editArtworkScope.launch {
+                try {
+                    val (bytes, bitmap) = withContext(Dispatchers.IO) {
+                        val imageBytes = readBoundedImageBytes(context, imageUri)
+                        val decoded = decodeScaledBitmap(imageBytes, maxDim = 1024)
+                            ?: throw java.io.IOException("La imagen seleccionada no es válida.")
+                        val normalized = java.io.ByteArrayOutputStream()
+                        if (!decoded.asAndroidBitmap().compress(Bitmap.CompressFormat.JPEG, 90, normalized)) {
+                            throw java.io.IOException("No se pudo preparar la carátula.")
+                        }
+                        val normalizedBytes = normalized.toByteArray()
+                        val preview = decodeScaledBitmap(normalizedBytes, maxDim = 512)
+                            ?: throw java.io.IOException("No se pudo mostrar la carátula.")
+                        normalizedBytes to preview
+                    }
+                    editArtworkBytes = bytes
+                    editArtwork = bitmap
+                } catch (error: Exception) {
+                    android.util.Log.w("AuraMetadata", "No se pudo cargar la carátula", error)
+                    android.widget.Toast.makeText(
+                        context,
+                        "No se pudo cargar la imagen seleccionada.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
     var searchQuery by remember { mutableStateOf("") }
     var libraryQuickFilter by remember(activeSection) {
         mutableStateOf(LibraryQuickFilter.ALL)
     }
     var showSearchBar by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
+
+    editingTrack?.let { track ->
+        AlertDialog(
+            onDismissRequest = { editingTrack = null },
+            title = { Text("Editar canción", color = TextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = { Text("Título") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editArtist,
+                        onValueChange = { editArtist = it },
+                        label = { Text("Artista") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editAlbum,
+                        onValueChange = { editAlbum = it },
+                        label = { Text("Álbum") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editYear,
+                        onValueChange = { editYear = it },
+                        label = { Text("Año") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { editArtworkPicker.launch("image/*") }) {
+                            Icon(Icons.Outlined.Image, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cambiar carátula")
+                        }
+                        editArtwork?.let { artwork ->
+                            Image(
+                                bitmap = artwork,
+                                contentDescription = "Vista previa de carátula",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (editTitle.isBlank()) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "El título no puede estar vacío.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            onSaveTrackMetadata(
+                                track,
+                                TrackMetadataOverride(
+                                    title = editTitle.trim(),
+                                    artist = editArtist.trim(),
+                                    album = editAlbum.trim(),
+                                    year = editYear.trim()
+                                ),
+                                editArtworkBytes
+                            )
+                            editingTrack = null
+                        }
+                    }
+                ) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTrack = null }) {
+                    Text("Cancelar")
+                }
+            },
+            containerColor = Color(0xFF17191F),
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary
+        )
+    }
 
     val sectionTracks = remember(tracks, activeSection, favoriteUris, playbackStats, recentHistory) {
         when (activeSection) {
@@ -5771,13 +6075,40 @@ private fun CollapsedHomeWithPillPlayer(
                                 }
                                 if (isCurrent) {
                                     MiniNowPlayingWave(isPlaying = isPlaying)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.MoreVert,
-                                        contentDescription = "Opciones de pista",
-                                        tint = TextSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { openTrackMenuUri = item.uri.toString() },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MoreVert,
+                                            contentDescription = "Opciones de pista",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = openTrackMenuUri == item.uri.toString(),
+                                        onDismissRequest = { openTrackMenuUri = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Editar metadatos") },
+                                            leadingIcon = {
+                                                Icon(Icons.Outlined.Edit, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                openTrackMenuUri = null
+                                                editingTrack = item
+                                                editTitle = item.title
+                                                editArtist = item.artist
+                                                editAlbum = item.album
+                                                editYear = item.year
+                                                editArtwork = item.artwork
+                                                editArtworkBytes = null
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -6318,6 +6649,7 @@ private suspend fun scanAllowedFolders(
     allowExternalStorage: Boolean,
     cachedTracks: Map<String, LibraryTrack>
 ): List<LibraryTrack> = withContext(Dispatchers.IO) {
+    val metadataOverrides = loadTrackMetadataOverrides(context)
     data class FoundFile(
         val uri: Uri,
         val sourceUri: Uri = uri,
@@ -6493,6 +6825,7 @@ private suspend fun scanAllowedFolders(
             async(Dispatchers.IO) {
                 permits.withPermit {
                     val cached = cachedTracks[f.uri.toString()]
+                    val metadataOverride = metadataOverrides[f.uri.toString()]
                     if (
                         cached != null &&
                         f.fileSize > 0L &&
@@ -6519,11 +6852,12 @@ private suspend fun scanAllowedFolders(
                             cueSheetLastModified = f.cueSheetLastModified,
                             cueStartSeconds = f.cueStartSeconds,
                             cueEndSeconds = f.cueEndSeconds
-                        )
+                        ).withMetadataOverride(metadataOverride)
                     }
 
                     val meta = extractTrackMetadata(context, f.sourceUri, f.fileName)
                     val inspection = inspectAudioFile(context, f.sourceUri, f.fileName)
+                    val logicalArtwork = loadArtworkFromDisk(context, f.uri, maxDim = 512)
                     LibraryTrack(
                         uri = f.uri,
                         sourceUri = f.sourceUri,
@@ -6532,12 +6866,12 @@ private suspend fun scanAllowedFolders(
                         folderName = f.folderName,
                         isExternalStorage = f.isExternal,
                         fileName = f.fileName,
-                        title = f.cueTitle ?: meta.title,
-                        artist = f.cuePerformer ?: meta.artist,
-                        album = f.cueAlbum ?: meta.album,
+                        title = metadataOverride?.title ?: f.cueTitle ?: meta.title,
+                        artist = metadataOverride?.artist ?: f.cuePerformer ?: meta.artist,
+                        album = metadataOverride?.album ?: f.cueAlbum ?: meta.album,
                         genre = meta.genre,
-                        year = meta.year,
-                        artwork = meta.artwork,
+                        year = metadataOverride?.year ?: meta.year,
+                        artwork = logicalArtwork ?: meta.artwork,
                         fileSize = f.fileSize,
                         lastModified = f.lastModified,
                         codecName = inspection.codecName,
@@ -6625,14 +6959,15 @@ private fun rememberTrackArtwork(
 ): ImageBitmap? {
     val context = LocalContext.current
     val cacheKey = artworkCacheKey(track.uri.toString(), maxDim)
-    var art by remember(track.uri, maxDim) {
+    var art by remember(track.uri, track.artwork, maxDim) {
         mutableStateOf(track.artwork ?: ArtworkMemoryCache.get(cacheKey))
     }
-    LaunchedEffect(track.uri, maxDim) {
+    LaunchedEffect(track.uri, track.artwork, maxDim) {
         if (art != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             ArtworkMemoryCache.get(cacheKey)?.let { return@withContext it }
-            val fromDisk = loadArtworkFromDisk(context, track.sourceUri, maxDim = maxDim)
+            val fromDisk = loadArtworkFromDisk(context, track.uri, maxDim = maxDim)
+                ?: loadArtworkFromDisk(context, track.sourceUri, maxDim = maxDim)
             if (fromDisk != null) {
                 ArtworkMemoryCache.put(cacheKey, fromDisk)
                 return@withContext fromDisk
@@ -6644,27 +6979,175 @@ private fun rememberTrackArtwork(
     return art
 }
 
-private fun artworkFileFor(context: Context, uri: Uri): File {
+private fun artworkFileFor(context: Context, uri: Uri, persistent: Boolean = false): File {
     val digest = MessageDigest.getInstance("MD5").digest(uri.toString().toByteArray())
     val name = digest.joinToString("") { "%02x".format(it) }
-    val dir = File(context.cacheDir, "artwork").apply { mkdirs() }
+    val baseDir = if (persistent) context.filesDir else context.cacheDir
+    val dir = File(baseDir, if (persistent) "artwork_overrides" else "artwork").apply { mkdirs() }
     return File(dir, "$name.jpg")
 }
 
-private fun saveArtworkToDisk(context: Context, uri: Uri, bitmap: ImageBitmap) {
+private fun saveArtworkToDisk(
+    context: Context,
+    uri: Uri,
+    bitmap: ImageBitmap,
+    overwrite: Boolean = false,
+    persistent: Boolean = false
+): Boolean {
     try {
-        val file = artworkFileFor(context, uri)
-        if (file.exists()) return
+        val file = artworkFileFor(context, uri, persistent)
+        if (file.exists() && !overwrite) return true
         FileOutputStream(file).use { out ->
-            bitmap.asAndroidBitmap().compress(Bitmap.CompressFormat.JPEG, 85, out)
+            if (!bitmap.asAndroidBitmap().compress(Bitmap.CompressFormat.JPEG, 85, out)) {
+                throw java.io.IOException("No se pudo codificar la carátula.")
+            }
         }
-    } catch (_: Exception) {
+        return true
+    } catch (error: Exception) {
+        android.util.Log.w("AuraArtwork", "No se pudo guardar la carátula local de $uri", error)
+        return false
     }
+}
+
+private fun hasWritePermission(context: Context, treeUri: Uri): Boolean =
+    try {
+        context.contentResolver.persistedUriPermissions.any { permission ->
+            permission.uri.toString() == treeUri.toString() && permission.isWritePermission
+        }
+    } catch (error: Exception) {
+        android.util.Log.w("AuraMetadata", "No se pudo verificar el permiso de escritura", error)
+        false
+    }
+
+private fun copyFileToUri(context: Context, source: File, target: Uri) {
+    val output = context.contentResolver.openOutputStream(target, "wt")
+        ?: throw java.io.IOException("El proveedor SAF no abrió el archivo para escritura.")
+    output.use { destination ->
+        source.inputStream().use { input ->
+            input.copyTo(destination)
+        }
+    }
+}
+
+private enum class MetadataSourceWrite {
+    WRITTEN,
+    FALLBACK,
+    RESTORE_FAILED
+}
+
+private fun tryWriteMetadataToSource(
+    context: Context,
+    track: LibraryTrack,
+    metadata: TrackMetadataOverride,
+    artworkBytes: ByteArray?
+): MetadataSourceWrite {
+    if (track.uri != track.sourceUri || !hasWritePermission(context, track.folderUri)) {
+        return MetadataSourceWrite.FALLBACK
+    }
+    if (!AudioBridge.isNativeLibraryLoaded()) return MetadataSourceWrite.FALLBACK
+
+    val editableFile = prepareAudioFileForRust(context, track.sourceUri, track.fileName)
+    if (editableFile == null) {
+        android.util.Log.w("AuraMetadata", "No se pudo copiar ${track.fileName} para editar etiquetas")
+        return MetadataSourceWrite.FALLBACK
+    }
+    val backupFile = try {
+        File.createTempFile("aura_metadata_backup_", ".audio", context.cacheDir).also {
+            editableFile.copyTo(it, overwrite = true)
+        }
+    } catch (error: Exception) {
+        android.util.Log.w("AuraMetadata", "No se pudo respaldar ${track.fileName} antes de editar", error)
+        editableFile.delete()
+        return MetadataSourceWrite.FALLBACK
+    }
+    var artworkFile: File? = null
+    try {
+        val artworkPath = artworkBytes?.let { bytes ->
+            File.createTempFile("aura_metadata_cover_", ".img", context.cacheDir).also { file ->
+                artworkFile = file
+                file.writeBytes(bytes)
+            }.absolutePath
+        }.orEmpty()
+        if (!AudioBridge.nativeEditMetadata(
+                editableFile.absolutePath,
+                metadata.title,
+                metadata.artist,
+                metadata.album,
+                metadata.year,
+                artworkPath
+            )
+        ) {
+            android.util.Log.w("AuraMetadata", "El formato de ${track.fileName} no permitió escribir etiquetas")
+            return MetadataSourceWrite.FALLBACK
+        }
+        try {
+            copyFileToUri(context, editableFile, track.sourceUri)
+            return MetadataSourceWrite.WRITTEN
+        } catch (error: Exception) {
+            android.util.Log.w(
+                "AuraMetadata",
+                "No se pudo reemplazar ${track.fileName}; se intentará restaurar el original",
+                error
+            )
+            try {
+                copyFileToUri(context, backupFile, track.sourceUri)
+            } catch (restoreError: Exception) {
+                android.util.Log.e(
+                    "AuraMetadata",
+                    "No se pudo restaurar ${track.fileName} después de un fallo de escritura SAF",
+                    restoreError
+                )
+                return MetadataSourceWrite.RESTORE_FAILED
+            }
+            return MetadataSourceWrite.FALLBACK
+        }
+    } catch (error: Exception) {
+        android.util.Log.w("AuraMetadata", "Falló la edición de ${track.fileName}", error)
+        return MetadataSourceWrite.FALLBACK
+    } finally {
+        editableFile.delete()
+        backupFile.delete()
+        artworkFile?.delete()
+    }
+}
+
+private data class MetadataEditResult(
+    val sourceWrite: MetadataSourceWrite,
+    val artwork: ImageBitmap?
+)
+
+private fun persistTrackMetadataEdit(
+    context: Context,
+    track: LibraryTrack,
+    metadata: TrackMetadataOverride,
+    artworkBytes: ByteArray?
+): MetadataEditResult {
+    val artwork = artworkBytes?.let { bytes ->
+        decodeScaledBitmap(bytes, maxDim = 1024)
+            ?: throw java.io.IOException("La imagen seleccionada no es válida.")
+    }
+    if (artwork != null && !saveArtworkToDisk(
+            context,
+            track.uri,
+            artwork,
+            overwrite = true,
+            persistent = true
+        )
+    ) {
+        throw java.io.IOException("No se pudo guardar la carátula local.")
+    }
+    if (!saveTrackMetadataOverride(context, track.uri, metadata)) {
+        throw java.io.IOException("No se pudieron guardar los metadatos locales.")
+    }
+    val sourceWrite = tryWriteMetadataToSource(context, track, metadata, artworkBytes)
+    return MetadataEditResult(sourceWrite, artwork)
 }
 
 private fun loadArtworkFromDisk(context: Context, uri: Uri, maxDim: Int = 512): ImageBitmap? {
     return try {
-        val file = artworkFileFor(context, uri)
+        val file = artworkFileFor(context, uri, persistent = true)
+            .takeIf { it.exists() }
+            ?: artworkFileFor(context, uri)
         if (!file.exists()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -6690,6 +7173,26 @@ private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 512): ImageBitmap
     }
     val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}
+
+private fun readBoundedImageBytes(context: Context, uri: Uri): ByteArray {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw java.io.IOException("No se pudo abrir la imagen seleccionada.")
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    var totalBytes = 0
+    input.use { stream ->
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            totalBytes += count
+            if (totalBytes > 15 * 1024 * 1024) {
+                throw java.io.IOException("La imagen supera el límite de 15 MB.")
+            }
+            output.write(buffer, 0, count)
+        }
+    }
+    return output.toByteArray()
 }
 
 private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): String {
@@ -7098,6 +7601,15 @@ class AuraPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
+            if (intent?.action == ACTION_REFRESH) {
+                cachedArtworkUri = null
+                cachedArtwork = null
+                cachedRoundedUri = null
+                cachedRounded = null
+                cachedBlurUri = null
+                cachedBlur = null
+                lastNotifKey = null
+            }
             when (intent?.action) {
                 ACTION_TOGGLE -> handleToggleCommand()
                 ACTION_NEXT -> handleNextCommand()
@@ -7517,7 +8029,11 @@ class AuraPlaybackService : Service() {
         val artwork = if (uri != null && uri == cachedArtworkUri) {
             cachedArtwork
         } else {
-            val bmp = track?.let { loadArtworkFromDisk(applicationContext, it.sourceUri, 512)?.asAndroidBitmap() }
+            val bmp = track?.let {
+                (loadArtworkFromDisk(applicationContext, it.uri, 512)
+                    ?: loadArtworkFromDisk(applicationContext, it.sourceUri, 512))
+                    ?.asAndroidBitmap()
+            }
             cachedArtworkUri = uri
             cachedArtwork = bmp
             cachedRoundedUri = null

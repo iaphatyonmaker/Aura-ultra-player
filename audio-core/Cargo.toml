@@ -17,6 +17,7 @@ android_logger = "0.14"
 dsd-dst = "0.1.0"
 dsd-file = "0.1.0"
 dsd-pcm = "0.1.0"
+lofty = "0.26"
 
 [profile.release]
 opt-level = 3
