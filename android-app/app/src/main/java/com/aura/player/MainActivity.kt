@@ -208,7 +208,10 @@ private data class CategoryGroup(
 
 private object BackgroundLibraryManager {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scanLock = Any()
+    @Volatile
     private var scanJob: Job? = null
+    private var scanGeneration = 0L
     private var initialized = false
 
     private val _tracks = MutableStateFlow<List<LibraryTrack>>(emptyList())
@@ -255,23 +258,52 @@ private object BackgroundLibraryManager {
         showFullBlockingSpinner: Boolean = _tracks.value.isEmpty()
     ) {
         val appContext = context.applicationContext
-        scanJob?.cancel()
+        val generation = synchronized(scanLock) {
+            scanGeneration += 1
+            scanJob?.cancel()
+            scanGeneration
+        }
         if (folders.isEmpty()) {
-            _tracks.value = emptyList()
-            saveCachedTracks(appContext, emptyList())
-            _isScanning.value = false
+            synchronized(scanLock) {
+                if (generation == scanGeneration) {
+                    scanJob = null
+                    _tracks.value = emptyList()
+                    saveCachedTracks(appContext, emptyList())
+                    _isScanning.value = false
+                }
+            }
             return
         }
-        scanJob = appScope.launch {
-            if (showFullBlockingSpinner) {
-                _isScanning.value = true
+        val job = appScope.launch {
+            val isCurrentScan = synchronized(scanLock) {
+                if (generation == scanGeneration && showFullBlockingSpinner) {
+                    _isScanning.value = true
+                }
+                generation == scanGeneration
             }
+            if (!isCurrentScan) return@launch
             try {
                 val scanned = scanAllowedFolders(appContext, folders, allowExternalStorage)
-                _tracks.value = scanned
-                saveCachedTracks(appContext, scanned)
+                synchronized(scanLock) {
+                    if (generation == scanGeneration) {
+                        _tracks.value = scanned
+                        saveCachedTracks(appContext, scanned)
+                    }
+                }
             } finally {
-                _isScanning.value = false
+                synchronized(scanLock) {
+                    if (generation == scanGeneration) {
+                        _isScanning.value = false
+                        scanJob = null
+                    }
+                }
+            }
+        }
+        synchronized(scanLock) {
+            if (generation == scanGeneration) {
+                scanJob = job
+            } else {
+                job.cancel()
             }
         }
     }
@@ -3270,28 +3302,40 @@ private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): Str
     }
 }
 
-private fun prepareAudioPathForRust(context: Context, uri: Uri): String? {
+private fun prepareAudioFileForRust(context: Context, uri: Uri): File? {
+    var tempFile: File? = null
     return try {
         val ext = runCatching { context.contentResolver.getType(uri) }
             .getOrNull()
             ?.substringAfterLast('/')
-            ?.takeIf { it.isNotBlank() && it != "octet-stream" }
+            ?.lowercase(Locale.US)
+            ?.takeIf { it.matches(Regex("[a-z0-9._-]{1,20}")) && it != "octet-stream" }
             ?: "audio"
-        val tempFile = File(context.cacheDir, "current_track.$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            tempFile.outputStream().use { output ->
+        val outputFile = File.createTempFile("aura_track_", ".$ext", context.cacheDir)
+        tempFile = outputFile
+        val input = context.contentResolver.openInputStream(uri) ?: run {
+            outputFile.delete()
+            return null
+        }
+        input.use {
+            outputFile.outputStream().use { output ->
                 input.copyTo(output)
             }
-        } ?: return null
-        tempFile.absolutePath
+        }
+        outputFile
     } catch (_: Exception) {
+        tempFile?.delete()
         null
     }
 }
 
 private fun loadTrackInRust(context: Context, uri: Uri): Boolean {
-    val path = prepareAudioPathForRust(context, uri) ?: return false
-    return AudioBridge.nativeLoadFile(path)
+    val tempFile = prepareAudioFileForRust(context, uri) ?: return false
+    return try {
+        AudioBridge.nativeLoadFile(tempFile.absolutePath)
+    } finally {
+        tempFile.delete()
+    }
 }
 
 private data class PlaybackMetadata(

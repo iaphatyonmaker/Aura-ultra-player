@@ -13,6 +13,8 @@ use symphonia::core::audio::Channels;
 use crate::decoder::SymphoniaRingPlayer;
 use crate::eq::{BiquadEq5Processor, SharedEqParams};
 
+const RESAMPLER_FILTER_TAPS: usize = 32;
+
 /// Estado compartido entre el hilo de control (JNI) y el callback en tiempo real de Oboe.
 pub struct PlaybackState {
     pub player: Mutex<Option<SymphoniaRingPlayer>>,
@@ -85,6 +87,81 @@ struct AuraOboeCallback {
     resampler_next: (f64, f64),
     resampler_phase: f64,
     pending_samples: Vec<f64>,
+    anti_alias_filter: AntiAliasFilter,
+}
+
+struct AntiAliasFilter {
+    coefficients: [f64; RESAMPLER_FILTER_TAPS],
+    history_left: [f64; RESAMPLER_FILTER_TAPS],
+    history_right: [f64; RESAMPLER_FILTER_TAPS],
+    position: usize,
+    enabled: bool,
+}
+
+impl AntiAliasFilter {
+    fn new() -> Self {
+        Self {
+            coefficients: [0.0; RESAMPLER_FILTER_TAPS],
+            history_left: [0.0; RESAMPLER_FILTER_TAPS],
+            history_right: [0.0; RESAMPLER_FILTER_TAPS],
+            position: 0,
+            enabled: false,
+        }
+    }
+
+    fn reset(&mut self, ratio: f64) {
+        self.history_left.fill(0.0);
+        self.history_right.fill(0.0);
+        self.position = 0;
+        self.enabled = ratio > 1.0;
+        self.coefficients.fill(0.0);
+        if !self.enabled {
+            return;
+        }
+
+        let cutoff = (0.45 / ratio).clamp(0.001, 0.49);
+        let midpoint = (RESAMPLER_FILTER_TAPS - 1) as f64 * 0.5;
+        let mut coefficient_sum = 0.0;
+        for index in 0..RESAMPLER_FILTER_TAPS {
+            let offset = index as f64 - midpoint;
+            let sinc = if offset == 0.0 {
+                2.0 * cutoff
+            } else {
+                (2.0 * std::f64::consts::PI * cutoff * offset).sin()
+                    / (std::f64::consts::PI * offset)
+            };
+            let phase = 2.0 * std::f64::consts::PI * index as f64
+                / (RESAMPLER_FILTER_TAPS - 1) as f64;
+            let window = 0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos();
+            let coefficient = sinc * window;
+            self.coefficients[index] = coefficient;
+            coefficient_sum += coefficient;
+        }
+
+        if coefficient_sum.abs() > f64::EPSILON {
+            for coefficient in &mut self.coefficients {
+                *coefficient /= coefficient_sum;
+            }
+        }
+    }
+
+    fn process(&mut self, input: (f64, f64)) -> (f64, f64) {
+        if !self.enabled {
+            return input;
+        }
+
+        self.history_left[self.position] = input.0;
+        self.history_right[self.position] = input.1;
+        let mut left = 0.0;
+        let mut right = 0.0;
+        for tap in 0..RESAMPLER_FILTER_TAPS {
+            let index = (self.position + RESAMPLER_FILTER_TAPS - tap) % RESAMPLER_FILTER_TAPS;
+            left += self.coefficients[tap] * self.history_left[index];
+            right += self.coefficients[tap] * self.history_right[index];
+        }
+        self.position = (self.position + 1) % RESAMPLER_FILTER_TAPS;
+        (left, right)
+    }
 }
 
 impl AudioOutputCallback for AuraOboeCallback {
@@ -110,6 +187,10 @@ impl AudioOutputCallback for AuraOboeCallback {
             return DataCallbackResult::Continue;
         };
 
+        let channels = player.track_info.channels.max(1);
+        let source_rate = player.track_info.sample_rate.max(1) as f64;
+        let output_rate = stream.get_sample_rate().max(1) as f64;
+        let ratio = source_rate / output_rate;
         let epoch = self.state.resampler_epoch.load(Ordering::Relaxed);
         if epoch != self.resampler_epoch {
             self.resampler_epoch = epoch;
@@ -117,12 +198,8 @@ impl AudioOutputCallback for AuraOboeCallback {
             self.resampler_ready = false;
             self.resampler_phase = 0.0;
             self.pending_samples.clear();
+            self.anti_alias_filter.reset(ratio);
         }
-
-        let channels = player.track_info.channels.max(1);
-        let source_rate = player.track_info.sample_rate.max(1) as f64;
-        let output_rate = stream.get_sample_rate().max(1) as f64;
-        let ratio = source_rate / output_rate;
         let mut source_frames_needed: usize =
             if self.resampler_has_previous { 0 } else { 1 };
         let mut resampler_ready = self.resampler_ready;
@@ -163,11 +240,12 @@ impl AudioOutputCallback for AuraOboeCallback {
                 if source_index >= available_frames {
                     break;
                 }
-                self.resampler_previous = stereo_frame(
+                let source_frame = stereo_frame(
                     &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
                     channels,
                     &player.track_info.channel_order,
                 );
+                self.resampler_previous = self.anti_alias_filter.process(source_frame);
                 source_index += 1;
                 self.resampler_has_previous = true;
             }
@@ -176,11 +254,12 @@ impl AudioOutputCallback for AuraOboeCallback {
                 if source_index >= available_frames {
                     break;
                 }
-                self.resampler_next = stereo_frame(
+                let source_frame = stereo_frame(
                     &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
                     channels,
                     &player.track_info.channel_order,
                 );
+                self.resampler_next = self.anti_alias_filter.process(source_frame);
                 source_index += 1;
                 self.resampler_ready = true;
             }
@@ -190,11 +269,12 @@ impl AudioOutputCallback for AuraOboeCallback {
                     break;
                 }
                 self.resampler_previous = self.resampler_next;
-                self.resampler_next = stereo_frame(
+                let source_frame = stereo_frame(
                     &self.scratch_f64[source_index * channels..(source_index + 1) * channels],
                     channels,
                     &player.track_info.channel_order,
                 );
+                self.resampler_next = self.anti_alias_filter.process(source_frame);
                 source_index += 1;
                 self.resampler_phase -= 1.0;
             }
@@ -241,60 +321,61 @@ fn stereo_frame(samples: &[f64], channels: usize, channel_order: &[u32]) -> (f64
         return (mono, mono);
     }
 
-    let center_gain = std::f64::consts::FRAC_1_SQRT_2;
     let mut left = 0.0;
     let mut right = 0.0;
+    let mut left_weight_sum = 0.0;
+    let mut right_weight_sum = 0.0;
     for (sample, channel) in samples.iter().zip(channel_order) {
-        match *channel {
-            bit if bit == Channels::FRONT_LEFT.bits() => left += *sample,
-            bit if bit == Channels::FRONT_RIGHT.bits() => right += *sample,
-            bit if bit == Channels::FRONT_CENTRE.bits()
-                || bit == Channels::REAR_CENTRE.bits()
-                || bit == Channels::TOP_CENTRE.bits()
-                || bit == Channels::TOP_FRONT_CENTRE.bits()
-                || bit == Channels::TOP_REAR_CENTRE.bits()
-                || bit == Channels::FRONT_CENTRE_HIGH.bits() =>
-            {
-                let center = *sample * center_gain;
-                left += center;
-                right += center;
-            }
-            bit if bit == Channels::LFE1.bits() || bit == Channels::LFE2.bits() => {
-                let lfe = *sample * 0.5;
-                left += lfe;
-                right += lfe;
-            }
-            bit if bit == Channels::REAR_LEFT.bits()
-                || bit == Channels::SIDE_LEFT.bits()
-                || bit == Channels::FRONT_LEFT_CENTRE.bits()
-                || bit == Channels::TOP_FRONT_LEFT.bits()
-                || bit == Channels::TOP_REAR_LEFT.bits()
-                || bit == Channels::REAR_LEFT_CENTRE.bits()
-                || bit == Channels::FRONT_LEFT_WIDE.bits()
-                || bit == Channels::FRONT_LEFT_HIGH.bits() =>
-            {
-                left += *sample * center_gain;
-            }
-            bit if bit == Channels::REAR_RIGHT.bits()
-                || bit == Channels::SIDE_RIGHT.bits()
-                || bit == Channels::FRONT_RIGHT_CENTRE.bits()
-                || bit == Channels::TOP_FRONT_RIGHT.bits()
-                || bit == Channels::TOP_REAR_RIGHT.bits()
-                || bit == Channels::REAR_RIGHT_CENTRE.bits()
-                || bit == Channels::FRONT_RIGHT_WIDE.bits()
-                || bit == Channels::FRONT_RIGHT_HIGH.bits() =>
-            {
-                right += *sample * center_gain;
-            }
-            _ => {
-                let unknown = *sample * 0.5;
-                left += unknown;
-                right += unknown;
-            }
-        }
+        let (left_gain, right_gain) = channel_mix_gains(*channel);
+        left += *sample * left_gain;
+        right += *sample * right_gain;
+        left_weight_sum += left_gain.abs();
+        right_weight_sum += right_gain.abs();
     }
 
-    (left, right)
+    let normalizer = left_weight_sum.max(right_weight_sum).max(1.0).recip();
+    (left * normalizer, right * normalizer)
+}
+
+fn channel_mix_gains(channel: u32) -> (f64, f64) {
+    let center_gain = std::f64::consts::FRAC_1_SQRT_2;
+    match channel {
+        bit if bit == Channels::FRONT_LEFT.bits() => (1.0, 0.0),
+        bit if bit == Channels::FRONT_RIGHT.bits() => (0.0, 1.0),
+        bit if bit == Channels::FRONT_CENTRE.bits()
+            || bit == Channels::REAR_CENTRE.bits()
+            || bit == Channels::TOP_CENTRE.bits()
+            || bit == Channels::TOP_FRONT_CENTRE.bits()
+            || bit == Channels::TOP_REAR_CENTRE.bits()
+            || bit == Channels::FRONT_CENTRE_HIGH.bits() =>
+        {
+            (center_gain, center_gain)
+        }
+        bit if bit == Channels::LFE1.bits() || bit == Channels::LFE2.bits() => (0.5, 0.5),
+        bit if bit == Channels::REAR_LEFT.bits()
+            || bit == Channels::SIDE_LEFT.bits()
+            || bit == Channels::FRONT_LEFT_CENTRE.bits()
+            || bit == Channels::TOP_FRONT_LEFT.bits()
+            || bit == Channels::TOP_REAR_LEFT.bits()
+            || bit == Channels::REAR_LEFT_CENTRE.bits()
+            || bit == Channels::FRONT_LEFT_WIDE.bits()
+            || bit == Channels::FRONT_LEFT_HIGH.bits() =>
+        {
+            (center_gain, 0.0)
+        }
+        bit if bit == Channels::REAR_RIGHT.bits()
+            || bit == Channels::SIDE_RIGHT.bits()
+            || bit == Channels::FRONT_RIGHT_CENTRE.bits()
+            || bit == Channels::TOP_FRONT_RIGHT.bits()
+            || bit == Channels::TOP_REAR_RIGHT.bits()
+            || bit == Channels::REAR_RIGHT_CENTRE.bits()
+            || bit == Channels::FRONT_RIGHT_WIDE.bits()
+            || bit == Channels::FRONT_RIGHT_HIGH.bits() =>
+        {
+            (0.0, center_gain)
+        }
+        _ => (0.5, 0.5),
+    }
 }
 
 pub struct OboeEngine {
@@ -323,6 +404,7 @@ fn open_stream_with_mode(
         resampler_next: (0.0, 0.0),
         resampler_phase: 0.0,
         pending_samples: Vec::with_capacity(8),
+        anti_alias_filter: AntiAliasFilter::new(),
     };
 
     AudioStreamBuilder::default()
@@ -354,6 +436,7 @@ fn open_stream_compatible(
         resampler_next: (0.0, 0.0),
         resampler_phase: 0.0,
         pending_samples: Vec::with_capacity(8),
+        anti_alias_filter: AntiAliasFilter::new(),
     };
 
     AudioStreamBuilder::default()
