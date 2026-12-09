@@ -435,6 +435,17 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetGain(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetStereoBalance(
+    _env: JNIEnv,
+    _class: JClass,
+    balance: jdouble,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.set_stereo_balance(balance);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetEqBand(
     _env: JNIEnv,
     _class: JClass,

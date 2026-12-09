@@ -15,6 +15,9 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -25,6 +28,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.media.MediaMetadataRetriever
+import android.view.KeyEvent
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.ServiceCompat
@@ -807,6 +811,9 @@ private object PlaybackStateHolder {
     var dspGain: Float = 1.0f
 
     @Volatile
+    var focusDuckMultiplier: Float = 1.0f
+
+    @Volatile
     var sleepTimerDeadlineMs: Long = 0L
 
     @Volatile
@@ -819,6 +826,25 @@ private object PlaybackStateHolder {
     var sleepTimerFading: Boolean = false
 }
 
+private fun applyPlaybackOutputGain(scale: Float = 1.0f) {
+    val gain = PlaybackStateHolder.dspGain *
+        PlaybackStateHolder.focusDuckMultiplier *
+        scale.coerceIn(0f, 1f)
+    AudioBridge.nativeSetGain(gain.coerceIn(0f, 2f).toDouble())
+}
+
+private fun loadStereoBalance(context: Context): Float =
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getFloat("stereo_balance_v1", 0f)
+        .coerceIn(-1f, 1f)
+
+private fun saveStereoBalance(context: Context, balance: Float) {
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putFloat("stereo_balance_v1", balance.coerceIn(-1f, 1f))
+        .apply()
+}
+
 private fun beginSleepTimerFade(context: Context) {
     synchronized(PlaybackStateHolder) {
         if (PlaybackStateHolder.sleepTimerFading) return
@@ -829,22 +855,20 @@ private fun beginSleepTimerFade(context: Context) {
     }
 
     val handler = Handler(Looper.getMainLooper())
-    val startGain = PlaybackStateHolder.dspGain
+    val startGain = PlaybackStateHolder.dspGain * PlaybackStateHolder.focusDuckMultiplier
     val steps = 36
     var step = 0
     val fade = object : Runnable {
         override fun run() {
             step += 1
-            AudioBridge.nativeSetGain(
-                (startGain * (1f - step.toFloat() / steps).coerceAtLeast(0f)).toDouble()
-            )
+            AudioBridge.nativeSetGain((startGain * (1f - step.toFloat() / steps).coerceAtLeast(0f)).toDouble())
             if (step < steps) {
                 handler.postDelayed(this, 50L)
                 return
             }
 
             AudioBridge.nativePause()
-            AudioBridge.nativeSetGain(PlaybackStateHolder.dspGain.toDouble())
+            applyPlaybackOutputGain()
             PlaybackStateHolder.wasPlaying = false
             PlaybackCommandBus.onPause?.invoke()
             AuraPlaybackService.refreshFromState(context)
@@ -964,6 +988,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var realFormat by remember { mutableStateOf("") }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
+    var stereoBalance by remember { mutableFloatStateOf(loadStereoBalance(context)) }
     var sleepTimerDeadlineMs by remember { mutableLongStateOf(PlaybackStateHolder.sleepTimerDeadlineMs) }
     var sleepTimerEndOfTrack by remember { mutableStateOf(PlaybackStateHolder.sleepTimerEndOfTrack) }
     var lyricsDocument by remember { mutableStateOf<LyricsDocument?>(null) }
@@ -1069,7 +1094,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             if (loaded) {
                 AudioBridge.nativeSetCurrentQueueIndex(saved.index)
                 AudioBridge.nativeSeekToSeconds(saved.elapsed)
-                AudioBridge.nativeSetGain(dspGain.toDouble())
+                applyPlaybackOutputGain()
+                AudioBridge.nativeSetStereoBalance(stereoBalance.toDouble())
                 for (i in eqGainsDb.indices) {
                     AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
                 }
@@ -1096,7 +1122,14 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         val clamped = newGain.coerceIn(0f, 1.5f)
         dspGain = clamped
         PlaybackStateHolder.dspGain = clamped
-        AudioBridge.nativeSetGain(clamped.toDouble())
+        applyPlaybackOutputGain()
+    }
+
+    fun updateStereoBalance(newBalance: Float) {
+        val clamped = newBalance.coerceIn(-1f, 1f)
+        stereoBalance = clamped
+        AudioBridge.nativeSetStereoBalance(clamped.toDouble())
+        saveStereoBalance(context, clamped)
     }
 
     fun setSleepTimer(minutes: Int?, atTrackEnd: Boolean = false) {
@@ -1331,7 +1364,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 if (loaded) {
                     AudioBridge.nativeSetCurrentQueueIndex(idx)
                     PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
-                    AudioBridge.nativeSetGain(dspGain.toDouble())
+                    applyPlaybackOutputGain()
+                    AudioBridge.nativeSetStereoBalance(stereoBalance.toDouble())
                     for (i in eqGainsDb.indices) {
                         AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
                     }
@@ -1859,8 +1893,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onAddTrackToPlaylist = { id, uri -> addTrackToPlaylist(id, uri) },
                         onRemoveTrackFromPlaylist = { id, uri -> removeTrackFromPlaylist(id, uri) },
                         dspGain = dspGain,
+                        stereoBalance = stereoBalance,
                         eqGainsDb = eqGainsDb,
                         onDspGainChange = { updateDspGain(it) },
+                        onStereoBalanceChange = { updateStereoBalance(it) },
                         onEqBandChange = { band, db -> updateEqBand(band, db) },
                         onResetEq = { resetEqBands() },
                         eqPresets = builtInEqPresets + customEqPresets,
@@ -3334,6 +3370,58 @@ private fun DspGainControlBar(
 }
 
 @Composable
+private fun StereoBalanceControlBar(
+    balance: Float,
+    onBalanceChange: (Float) -> Unit
+) {
+    val balanceLabel = when {
+        balance < -0.01f -> "L ${(-balance * 100).toInt()}%"
+        balance > 0.01f -> "R ${(balance * 100).toInt()}%"
+        else -> "Centro"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.SurroundSound,
+            contentDescription = "Balance estéreo",
+            tint = TextSecondary,
+            modifier = Modifier.size(18.dp)
+        )
+        Text("L", color = TextSecondary, fontSize = 11.sp)
+        Slider(
+            value = balance,
+            onValueChange = { onBalanceChange(if (abs(it) < 0.02f) 0f else it) },
+            valueRange = -1f..1f,
+            modifier = Modifier
+                .weight(1f)
+                .height(24.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = TextPrimary,
+                activeTrackColor = SoftAccent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+            )
+        )
+        Text("R", color = TextSecondary, fontSize = 11.sp)
+        Text(
+            text = balanceLabel,
+            color = if (abs(balance) > 0.01f) SoftAccent else TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.widthIn(min = 45.dp),
+            textAlign = TextAlign.End
+        )
+    }
+}
+
+@Composable
 private fun CollapsedHomeWithPillPlayer(
     songsListState: LazyListState,
     categoriesListState: LazyListState,
@@ -3362,8 +3450,10 @@ private fun CollapsedHomeWithPillPlayer(
     onAddTrackToPlaylist: (String, String) -> Boolean,
     onRemoveTrackFromPlaylist: (String, String) -> Boolean,
     dspGain: Float,
+    stereoBalance: Float,
     eqGainsDb: List<Float>,
     onDspGainChange: (Float) -> Unit,
+    onStereoBalanceChange: (Float) -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onResetEq: () -> Unit,
     eqPresets: List<EqPreset>,
@@ -3614,6 +3704,10 @@ private fun CollapsedHomeWithPillPlayer(
                     DspGainControlBar(
                         gain = dspGain,
                         onGainChange = onDspGainChange
+                    )
+                    StereoBalanceControlBar(
+                        balance = stereoBalance,
+                        onBalanceChange = onStereoBalanceChange
                     )
                     Row(
                         modifier = Modifier
@@ -5007,6 +5101,12 @@ private object PlaybackCommandBus {
 class AuraPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var headsetTapCount = 0
+    private var headsetTapRunnable: Runnable? = null
+    private var focusRampRunnable: Runnable? = null
     private var lastStateSaveMs = 0L
     private var lastAdvanceMs = 0L
     @Volatile
@@ -5022,6 +5122,9 @@ class AuraPlaybackService : Service() {
     private var cachedBlurUri: String? = null
     private var cachedBlur: Bitmap? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        handleAudioFocusChange(change)
+    }
     private val notificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     }
@@ -5043,8 +5146,41 @@ class AuraPlaybackService : Service() {
         super.onCreate()
         AuraPlaybackService.isRunning = true
         createChannel()
+        audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(audioFocusListener, handler)
+            .build()
         mediaSession = MediaSession(this, "AuraPlayback").apply {
+            setFlags(
+                MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
+                    MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+            )
             setCallback(object : MediaSession.Callback() {
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    @Suppress("DEPRECATION")
+                    val event = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                        ?: return super.onMediaButtonEvent(mediaButtonIntent)
+                    if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return true
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> handleNextCommand()
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> handlePreviousCommand()
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_HEADSETHOOK -> queueHeadsetTap()
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> handlePlayCommand()
+                        KeyEvent.KEYCODE_MEDIA_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_STOP -> handlePauseCommand()
+                        else -> return super.onMediaButtonEvent(mediaButtonIntent)
+                    }
+                    return true
+                }
+
                 override fun onPlay() {
                     try {
                         handlePlayCommand()
@@ -5087,6 +5223,7 @@ class AuraPlaybackService : Service() {
                 ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
                 else -> Unit
             }
+            if (PlaybackStateHolder.wasPlaying) requestPlaybackAudioFocus()
             if (isForeground) {
                 refreshNotification()
             } else {
@@ -5110,6 +5247,11 @@ class AuraPlaybackService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(pollRunnable)
+        headsetTapRunnable?.let(handler::removeCallbacks)
+        focusRampRunnable?.let(handler::removeCallbacks)
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        audioFocusRequest = null
+        hasAudioFocus = false
         isForeground = false
         mediaSession?.isActive = false
         mediaSession?.release()
@@ -5120,6 +5262,75 @@ class AuraPlaybackService : Service() {
 
     private fun isCurrentlyPlaying(): Boolean =
         PlaybackCommandBus.isPlayingProvider?.invoke() ?: PlaybackStateHolder.wasPlaying
+
+    private fun requestPlaybackAudioFocus() {
+        val request = audioFocusRequest ?: return
+        hasAudioFocus = audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasAudioFocus) {
+            PlaybackStateHolder.focusDuckMultiplier = 1f
+            applyPlaybackOutputGain()
+        }
+    }
+
+    private fun abandonPlaybackAudioFocus() {
+        val request = audioFocusRequest ?: return
+        if (hasAudioFocus) audioManager.abandonAudioFocusRequest(request)
+        hasAudioFocus = false
+    }
+
+    private fun handleAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                rampFocusDuck(1f)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> rampFocusDuck(0.20f)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> rampFocusDuck(0.12f)
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                rampFocusDuck(0f, pauseWhenComplete = true)
+            }
+        }
+    }
+
+    private fun rampFocusDuck(target: Float, pauseWhenComplete: Boolean = false) {
+        focusRampRunnable?.let(handler::removeCallbacks)
+        val start = PlaybackStateHolder.focusDuckMultiplier
+        val steps = 8
+        var step = 0
+        val ramp = object : Runnable {
+            override fun run() {
+                step += 1
+                val fraction = step.toFloat() / steps
+                PlaybackStateHolder.focusDuckMultiplier = start + (target - start) * fraction
+                applyPlaybackOutputGain()
+                if (step < steps) {
+                    handler.postDelayed(this, 25L)
+                } else {
+                    focusRampRunnable = null
+                    if (pauseWhenComplete) handlePauseCommand()
+                }
+            }
+        }
+        focusRampRunnable = ramp
+        handler.post(ramp)
+    }
+
+    private fun queueHeadsetTap() {
+        headsetTapCount += 1
+        headsetTapRunnable?.let(handler::removeCallbacks)
+        val pending = Runnable {
+            when (headsetTapCount) {
+                1 -> handleToggleCommand()
+                2 -> handleNextCommand()
+                else -> handlePreviousCommand()
+            }
+            headsetTapCount = 0
+            headsetTapRunnable = null
+        }
+        headsetTapRunnable = pending
+        handler.postDelayed(pending, HEADSET_MULTI_TAP_TIMEOUT_MS)
+    }
 
     private fun nativePositionSeconds(): Double = try {
         AudioBridge.nativeGetPositionSeconds()
@@ -5174,6 +5385,7 @@ class AuraPlaybackService : Service() {
     }
 
     private fun handlePlayCommand() {
+        requestPlaybackAudioFocus()
         val bus = PlaybackCommandBus
         if (bus.onPlay != null) {
             bus.onPlay?.invoke()
@@ -5284,6 +5496,11 @@ class AuraPlaybackService : Service() {
 
     private fun pollPlayback() {
         val playing = isCurrentlyPlaying()
+        if (playing && !hasAudioFocus) {
+            requestPlaybackAudioFocus()
+        } else if (!playing && hasAudioFocus) {
+            abandonPlaybackAudioFocus()
+        }
         val generation = AudioBridge.nativeGetTrackGeneration()
         val timerExpired = PlaybackStateHolder.sleepTimerDeadlineMs > 0L &&
             System.currentTimeMillis() >= PlaybackStateHolder.sleepTimerDeadlineMs
@@ -5728,6 +5945,7 @@ class AuraPlaybackService : Service() {
         private const val ACTION_SEEK = "com.aura.ultraplayer.action.SEEK"
         private const val ACTION_REFRESH = "com.aura.ultraplayer.action.REFRESH"
         private const val EXTRA_SEEK_FRACTION = "seek_fraction"
+        private const val HEADSET_MULTI_TAP_TIMEOUT_MS = 380L
 
         private val seekZoneIds = intArrayOf(
             R.id.seek_zone_0,

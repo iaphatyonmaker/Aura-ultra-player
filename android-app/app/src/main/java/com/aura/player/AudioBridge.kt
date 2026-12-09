@@ -87,6 +87,9 @@ object AudioBridge {
     external fun nativeSetGain(gain: Double)
 
     @JvmStatic
+    external fun nativeSetStereoBalance(balance: Double)
+
+    @JvmStatic
     external fun nativeSetEqBand(band: Int, gainDb: Double)
 
     @JvmStatic

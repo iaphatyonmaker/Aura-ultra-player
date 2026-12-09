@@ -30,6 +30,8 @@ pub struct PlaybackState {
     pub eq_params: Arc<SharedEqParams>,
     /// Ganancia maestra en formato de bits de f64 para operaciones atómicas sin bloqueos.
     master_gain_bits: AtomicU64,
+    /// Balance estéreo de -1 (izquierda) a +1 (derecha), también atómico.
+    stereo_balance_bits: AtomicU64,
     /// Contador de frames reproducidos para calcular la posición actual en segundos.
     frames_played: AtomicU64,
     resampler_epoch: AtomicU64,
@@ -65,6 +67,7 @@ impl PlaybackState {
             is_playing: AtomicBool::new(false),
             eq_params: SharedEqParams::new(48_000),
             master_gain_bits: AtomicU64::new(1.0_f64.to_bits()),
+            stereo_balance_bits: AtomicU64::new(0.0_f64.to_bits()),
             frames_played: AtomicU64::new(0),
             resampler_epoch: AtomicU64::new(0),
             track_finished: AtomicBool::new(false),
@@ -87,6 +90,15 @@ impl PlaybackState {
 
     pub fn get_gain(&self) -> f64 {
         f64::from_bits(self.master_gain_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn set_stereo_balance(&self, balance: f64) {
+        self.stereo_balance_bits
+            .store(balance.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn get_stereo_balance(&self) -> f64 {
+        f64::from_bits(self.stereo_balance_bits.load(Ordering::Relaxed))
     }
 
     pub fn reset_position(&self) {
@@ -600,6 +612,7 @@ impl AuraOboeCallback {
             .extend_from_slice(&self.scratch_f64[remainder_start..total_samples]);
         let mut source_index = 0;
         let gain = self.state.get_gain();
+        let balance = self.state.get_stereo_balance();
         let mut frames_played = 0;
 
         for frame in audio_data.iter_mut() {
@@ -654,8 +667,9 @@ impl AuraOboeCallback {
             let raw_l = prev_l + (next_l - prev_l) * self.resampler_phase;
             let raw_r = prev_r + (next_r - prev_r) * self.resampler_phase;
             let (eq_l, eq_r) = self.eq.process_frame(raw_l, raw_r);
-            let left_64 = (eq_l * gain).clamp(-1.0, 1.0);
-            let right_64 = (eq_r * gain).clamp(-1.0, 1.0);
+            let (balanced_l, balanced_r) = apply_stereo_balance(eq_l, eq_r, balance);
+            let left_64 = soft_limit(balanced_l * gain);
+            let right_64 = soft_limit(balanced_r * gain);
             *frame = (left_64 as f32, right_64 as f32);
             frames_played += 1;
             self.resampler_phase += ratio;
@@ -663,6 +677,28 @@ impl AuraOboeCallback {
 
         frames_played
     }
+}
+
+#[inline]
+fn soft_limit(sample: f64) -> f64 {
+    const KNEE: f64 = 0.85;
+    if !sample.is_finite() {
+        return 0.0;
+    }
+    let magnitude = sample.abs();
+    if magnitude <= KNEE {
+        return sample;
+    }
+    let compressed = KNEE + (1.0 - KNEE) * ((magnitude - KNEE) / (1.0 - KNEE)).tanh();
+    sample.signum() * compressed
+}
+
+#[inline]
+fn apply_stereo_balance(left: f64, right: f64, balance: f64) -> (f64, f64) {
+    let balance = balance.clamp(-1.0, 1.0);
+    let left_gain = if balance > 0.0 { 1.0 - balance } else { 1.0 };
+    let right_gain = if balance < 0.0 { 1.0 + balance } else { 1.0 };
+    (left * left_gain, right * right_gain)
 }
 
 fn stereo_frame(samples: &[f64], channels: usize, channel_order: &[u32]) -> (f64, f64) {
@@ -900,5 +936,33 @@ mod tests {
 
         assert!((9..=14).contains(&peak_band));
         assert!(levels[peak_band] > 0.75);
+    }
+
+    #[test]
+    fn soft_limiter_preserves_quiet_audio_and_limits_hot_samples() {
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert_eq!(soft_limit(-0.5), -0.5);
+        for sample in [-100.0, -2.0, -1.0, 1.0, 2.0, 100.0] {
+            assert!(soft_limit(sample).abs() <= 1.0);
+        }
+        assert_eq!(soft_limit(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn stereo_balance_clamps_to_full_left_and_right() {
+        let state = PlaybackState::new();
+        state.set_stereo_balance(-1.5);
+        assert_eq!(state.get_stereo_balance(), -1.0);
+        state.set_stereo_balance(0.5);
+        assert_eq!(state.get_stereo_balance(), 0.5);
+        state.set_stereo_balance(1.5);
+        assert_eq!(state.get_stereo_balance(), 1.0);
+    }
+
+    #[test]
+    fn stereo_balance_attenuates_the_opposite_channel() {
+        assert_eq!(apply_stereo_balance(0.5, -0.5, 0.0), (0.5, -0.5));
+        assert_eq!(apply_stereo_balance(0.5, -0.5, 1.0), (0.0, -0.5));
+        assert_eq!(apply_stereo_balance(0.5, -0.5, -1.0), (0.5, 0.0));
     }
 }
