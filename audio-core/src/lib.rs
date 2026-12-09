@@ -212,11 +212,11 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInspectFile(
-    mut env: JNIEnv,
-    _class: JClass,
-    path: JString,
-) -> JString {
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInspectFile<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> JString<'local> {
     let response = match env.get_string(&path) {
         Ok(path) => {
             let path: String = path.into();
