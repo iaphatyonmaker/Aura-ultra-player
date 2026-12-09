@@ -134,6 +134,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.PI
@@ -418,6 +419,112 @@ private data class SavedPlayback(
     val duration: Double,
     val wasPlaying: Boolean
 )
+
+private data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val trackUris: List<String>
+)
+
+private data class EqPreset(
+    val name: String,
+    val gainsDb: List<Float>,
+    val isCustom: Boolean = false
+)
+
+private val builtInEqPresets = listOf(
+    EqPreset("Plano", listOf(0f, 0f, 0f, 0f, 0f)),
+    EqPreset("Bass Boost", listOf(6f, 4f, 1f, 0f, 0f)),
+    EqPreset("Vocal", listOf(-2f, 1f, 4f, 3f, 0f)),
+    EqPreset("Hi-Res", listOf(1f, 0f, 0f, 1f, 1f))
+)
+
+private fun loadUserPlaylists(context: Context): List<UserPlaylist> {
+    val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getString("user_playlists_v1", null) ?: return emptyList()
+    return try {
+        val array = JSONArray(raw)
+        buildList {
+            for (index in 0 until array.length()) {
+                val item = array.getJSONObject(index)
+                val id = item.optString("id")
+                val name = item.optString("name").trim()
+                val uris = item.optJSONArray("tracks") ?: JSONArray()
+                val tracks = buildList {
+                    for (trackIndex in 0 until uris.length()) {
+                        add(uris.getString(trackIndex))
+                    }
+                }.distinct()
+                if (id.isNotBlank() && name.isNotBlank()) {
+                    add(UserPlaylist(id, name, tracks))
+                }
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+private fun saveUserPlaylists(context: Context, playlists: List<UserPlaylist>): Boolean {
+    val array = JSONArray()
+    playlists.forEach { playlist ->
+        array.put(
+            JSONObject().apply {
+                put("id", playlist.id)
+                put("name", playlist.name)
+                put("tracks", JSONArray(playlist.trackUris.distinct()))
+            }
+        )
+    }
+    return context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putString("user_playlists_v1", array.toString())
+        .commit()
+}
+
+private fun loadCustomEqPresets(context: Context): List<EqPreset> {
+    val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getString("custom_eq_presets_v1", null) ?: return emptyList()
+    return try {
+        val array = JSONArray(raw)
+        buildList {
+            for (index in 0 until array.length()) {
+                val item = array.getJSONObject(index)
+                val name = item.optString("name").trim()
+                val values = item.optJSONArray("gains") ?: continue
+                if (name.isBlank() || values.length() != 5) continue
+                val gains = buildList {
+                    for (band in 0 until values.length()) {
+                        val value = values.optDouble(band, Double.NaN)
+                        if (!value.isFinite()) break
+                        add(value.toFloat().coerceIn(-12f, 12f))
+                    }
+                }
+                if (gains.size == 5 && builtInEqPresets.none { it.name.equals(name, true) }) {
+                    add(EqPreset(name, gains, isCustom = true))
+                }
+            }
+        }.distinctBy { it.name.lowercase(Locale.ROOT) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+private fun saveCustomEqPresets(context: Context, presets: List<EqPreset>): Boolean {
+    val array = JSONArray()
+    presets.forEach { preset ->
+        array.put(
+            JSONObject().apply {
+                put("name", preset.name)
+                put("gains", JSONArray(preset.gainsDb))
+            }
+        )
+    }
+    return context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putString("custom_eq_presets_v1", array.toString())
+        .commit()
+}
 
 private fun installCrashCapture(context: Context) {
     val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -712,6 +819,8 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
+    var customEqPresets by remember { mutableStateOf(loadCustomEqPresets(context)) }
+    var userPlaylists by remember { mutableStateOf(loadUserPlaylists(context)) }
     var isUserScrubbing by remember { mutableStateOf(false) }
     var finishedTrackHandled by remember { mutableStateOf(false) }
 
@@ -835,6 +944,99 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             eqGainsDb[i] = 0f
         }
         AudioBridge.nativeResetEq()
+    }
+
+    fun applyEqPreset(preset: EqPreset) {
+        preset.gainsDb.forEachIndexed { index, gain ->
+            updateEqBand(index, gain)
+        }
+    }
+
+    fun persistPlaylists(updated: List<UserPlaylist>): Boolean {
+        if (!saveUserPlaylists(context, updated)) {
+            android.widget.Toast.makeText(
+                context,
+                "No se pudieron guardar las listas en el almacenamiento local.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
+        userPlaylists = updated
+        return true
+    }
+
+    fun createPlaylist(name: String): Boolean {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || userPlaylists.any { it.name.equals(cleanName, true) }) {
+            android.widget.Toast.makeText(context, "El nombre está vacío o ya existe.", android.widget.Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return persistPlaylists(userPlaylists + UserPlaylist(UUID.randomUUID().toString(), cleanName, emptyList()))
+    }
+
+    fun renamePlaylist(id: String, name: String): Boolean {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || userPlaylists.any { it.id != id && it.name.equals(cleanName, true) }) {
+            android.widget.Toast.makeText(context, "El nombre está vacío o ya existe.", android.widget.Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return persistPlaylists(userPlaylists.map { if (it.id == id) it.copy(name = cleanName) else it })
+    }
+
+    fun deletePlaylist(id: String): Boolean =
+        persistPlaylists(userPlaylists.filterNot { it.id == id })
+
+    fun addTrackToPlaylist(id: String, uri: String): Boolean {
+        val updated = userPlaylists.map { playlist ->
+            if (playlist.id == id && uri !in playlist.trackUris) {
+                playlist.copy(trackUris = playlist.trackUris + uri)
+            } else {
+                playlist
+            }
+        }
+        return persistPlaylists(updated)
+    }
+
+    fun removeTrackFromPlaylist(id: String, uri: String): Boolean {
+        val updated = userPlaylists.map { playlist ->
+            if (playlist.id == id) playlist.copy(trackUris = playlist.trackUris.filterNot { it == uri })
+            else playlist
+        }
+        return persistPlaylists(updated)
+    }
+
+    fun saveEqPreset(name: String): Boolean {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || builtInEqPresets.any { it.name.equals(cleanName, true) }) {
+            android.widget.Toast.makeText(context, "Elige un nombre distinto a los presets base.", android.widget.Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val preset = EqPreset(cleanName, eqGainsDb.toList(), isCustom = true)
+        val updated = customEqPresets.filterNot { it.name.equals(cleanName, true) } + preset
+        if (!saveCustomEqPresets(context, updated)) {
+            android.widget.Toast.makeText(
+                context,
+                "No se pudo guardar el preset en el almacenamiento local.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
+        customEqPresets = updated
+        return true
+    }
+
+    fun deleteEqPreset(name: String): Boolean {
+        val updated = customEqPresets.filterNot { it.name == name }
+        if (!saveCustomEqPresets(context, updated)) {
+            android.widget.Toast.makeText(
+                context,
+                "No se pudo borrar el preset del almacenamiento local.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
+        customEqPresets = updated
+        return true
     }
 
     fun setPlaybackPlaying(play: Boolean) {
@@ -1374,11 +1576,21 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         currentTrackName = currentTrackName,
                         currentSubtitle = currentSubtitle,
                         isPlaying = isPlaying,
+                        userPlaylists = userPlaylists,
+                        onCreatePlaylist = { createPlaylist(it) },
+                        onRenamePlaylist = { id, name -> renamePlaylist(id, name) },
+                        onDeletePlaylist = { deletePlaylist(it) },
+                        onAddTrackToPlaylist = { id, uri -> addTrackToPlaylist(id, uri) },
+                        onRemoveTrackFromPlaylist = { id, uri -> removeTrackFromPlaylist(id, uri) },
                         dspGain = dspGain,
                         eqGainsDb = eqGainsDb,
                         onDspGainChange = { updateDspGain(it) },
                         onEqBandChange = { band, db -> updateEqBand(band, db) },
                         onResetEq = { resetEqBands() },
+                        eqPresets = builtInEqPresets + customEqPresets,
+                        onApplyEqPreset = { applyEqPreset(it) },
+                        onSaveEqPreset = { saveEqPreset(it) },
+                        onDeleteEqPreset = { deleteEqPreset(it) },
                         onOpenDrawer = { isDrawerOpen = true },
                         onPlayTrackList = { list, idx -> playFromQueue(list, idx) },
                         onPickFolder = { folderPicker.launch(null) },
@@ -1941,6 +2153,409 @@ private fun ShimmeringGoldFormatBadge(badge: String) {
 }
 
 @Composable
+private fun UserPlaylistsPanel(
+    playlists: List<UserPlaylist>,
+    libraryTracks: List<LibraryTrack>,
+    onCreatePlaylist: (String) -> Boolean,
+    onRenamePlaylist: (String, String) -> Boolean,
+    onDeletePlaylist: (String) -> Boolean,
+    onAddTrack: (String, String) -> Boolean,
+    onRemoveTrack: (String, String) -> Boolean,
+    onPlayTrackList: (List<LibraryTrack>, Int) -> Unit
+) {
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var editingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var deletingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var showAddTracks by remember { mutableStateOf(false) }
+    val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+    val tracksByUri = remember(libraryTracks) { libraryTracks.associateBy { it.uri.toString() } }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (selectedPlaylist == null) {
+            Button(
+                onClick = { showCreateDialog = true },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Crear lista de reproducción")
+            }
+            if (playlists.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Crea una lista propia para guardar y organizar tus canciones.",
+                        color = TextSecondary,
+                        fontSize = 14.sp
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 100.dp)
+                ) {
+                    items(playlists, key = { it.id }) { playlist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                                .clickable { selectedPlaylistId = playlist.id }
+                                .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QueueMusic,
+                                contentDescription = null,
+                                tint = SoftAccent,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playlist.name,
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${playlist.trackUris.size} canciones",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(onClick = { editingPlaylist = playlist }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Renombrar lista", tint = TextSecondary)
+                            }
+                            IconButton(onClick = { deletingPlaylist = playlist }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar lista", tint = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { selectedPlaylistId = null }) {
+                    Icon(Icons.Outlined.ArrowBack, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Listas")
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedPlaylist.name,
+                        color = TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text("${selectedPlaylist.trackUris.size} canciones", color = TextSecondary, fontSize = 12.sp)
+                }
+                IconButton(onClick = { editingPlaylist = selectedPlaylist }) {
+                    Icon(Icons.Outlined.Edit, contentDescription = "Renombrar lista", tint = TextSecondary)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { showAddTracks = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Agregar canciones")
+                }
+                val playableTracks = selectedPlaylist.trackUris.mapNotNull { tracksByUri[it] }
+                OutlinedButton(
+                    onClick = { if (playableTracks.isNotEmpty()) onPlayTrackList(playableTracks, 0) },
+                    enabled = playableTracks.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Reproducir lista")
+                }
+            }
+            if (selectedPlaylist.trackUris.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("Esta lista aún no tiene canciones.", color = TextSecondary, fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 100.dp)
+                ) {
+                    items(selectedPlaylist.trackUris, key = { it }) { uri ->
+                        val track = tracksByUri[uri]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .clickable(enabled = track != null) {
+                                    val playableTracks = selectedPlaylist.trackUris.mapNotNull { tracksByUri[it] }
+                                    val playableIndex = playableTracks.indexOfFirst { it.uri.toString() == uri }
+                                    if (playableIndex >= 0) onPlayTrackList(playableTracks, playableIndex)
+                                }
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MusicNote,
+                                contentDescription = null,
+                                tint = if (track == null) TextSecondary else SoftAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track?.title ?: Uri.parse(uri).lastPathSegment ?: "Pista no disponible",
+                                    color = if (track == null) TextSecondary else TextPrimary,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = track?.let { it.artist.ifBlank { it.album } }
+                                        ?: "No está disponible en la biblioteca",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { onRemoveTrack(selectedPlaylist.id, uri) }) {
+                                Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = "Quitar canción", tint = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        PlaylistNameDialog(
+            title = "Crear lista",
+            initialName = "",
+            confirmLabel = "Crear",
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { name ->
+                if (onCreatePlaylist(name)) showCreateDialog = false
+            }
+        )
+    }
+    editingPlaylist?.let { playlist ->
+        PlaylistNameDialog(
+            title = "Renombrar lista",
+            initialName = playlist.name,
+            confirmLabel = "Guardar",
+            onDismiss = { editingPlaylist = null },
+            onConfirm = { name ->
+                if (onRenamePlaylist(playlist.id, name)) editingPlaylist = null
+            }
+        )
+    }
+    deletingPlaylist?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { deletingPlaylist = null },
+            title = { Text("Eliminar lista") },
+            text = { Text("¿Eliminar “${playlist.name}”? Las canciones originales no se borrarán.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (onDeletePlaylist(playlist.id)) {
+                        deletingPlaylist = null
+                        if (selectedPlaylistId == playlist.id) selectedPlaylistId = null
+                    }
+                }) { Text("Eliminar") }
+            },
+            dismissButton = { TextButton(onClick = { deletingPlaylist = null }) { Text("Cancelar") } }
+        )
+    }
+    if (showAddTracks && selectedPlaylist != null) {
+        val tracksToAdd = libraryTracks.filter { it.uri.toString() !in selectedPlaylist.trackUris }
+        AlertDialog(
+            onDismissRequest = { showAddTracks = false },
+            title = { Text("Agregar canciones") },
+            text = {
+                if (tracksToAdd.isEmpty()) {
+                    Text("No hay más canciones disponibles para agregar.", color = TextSecondary)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 400.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(tracksToAdd, key = { it.uri.toString() }) { track ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAddTrack(selectedPlaylist.id, track.uri.toString()) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(track.title, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.artist.ifBlank { track.album }, color = TextSecondary, fontSize = 12.sp, maxLines = 1)
+                                }
+                                Icon(Icons.Outlined.Add, contentDescription = "Agregar", tint = SoftAccent)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAddTracks = false }) { Text("Listo") } }
+        )
+    }
+}
+
+@Composable
+private fun PlaylistNameDialog(
+    title: String,
+    initialName: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(title, initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Nombre") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = SoftAccent,
+                    unfocusedBorderColor = SubtleBorder
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) { Text(confirmLabel) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+@Composable
+private fun EqualizerPresetSelector(
+    presets: List<EqPreset>,
+    gainsDb: List<Float>,
+    onApply: (EqPreset) -> Unit,
+    onSave: (String) -> Boolean,
+    onDelete: (String) -> Boolean
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    val selectedPreset = presets.firstOrNull { it.gainsDb == gainsDb }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Preset EQ", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Spacer(modifier = Modifier.width(8.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            TextButton(onClick = { menuExpanded = true }) {
+                Text(
+                    selectedPreset?.name ?: "Personalizado",
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Seleccionar preset", tint = SoftAccent)
+            }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                presets.forEach { preset ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(preset.name)
+                                Text(
+                                    if (preset.isCustom) "Personalizado" else "Preset base",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onApply(preset)
+                        }
+                    )
+                }
+            }
+        }
+        IconButton(onClick = { showSaveDialog = true }) {
+            Icon(Icons.Outlined.Save, contentDescription = "Guardar preset", tint = SoftAccent)
+        }
+        if (selectedPreset?.isCustom == true) {
+            IconButton(onClick = { onDelete(selectedPreset.name) }) {
+                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Borrar preset", tint = TextSecondary)
+            }
+        }
+    }
+    if (showSaveDialog) {
+        PresetNameDialog(
+            onDismiss = { showSaveDialog = false },
+            onConfirm = { name -> if (onSave(name)) showSaveDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun PresetNameDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Guardar preset del ecualizador") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Nombre del preset") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = SoftAccent,
+                    unfocusedBorderColor = SubtleBorder
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+@Composable
 private fun Equalizer5BandCard(
     gainsDb: List<Float>,
     onBandChange: (Int, Float) -> Unit,
@@ -2128,11 +2743,21 @@ private fun CollapsedHomeWithPillPlayer(
     currentTrackName: String,
     currentSubtitle: String,
     isPlaying: Boolean,
+    userPlaylists: List<UserPlaylist>,
+    onCreatePlaylist: (String) -> Boolean,
+    onRenamePlaylist: (String, String) -> Boolean,
+    onDeletePlaylist: (String) -> Boolean,
+    onAddTrackToPlaylist: (String, String) -> Boolean,
+    onRemoveTrackFromPlaylist: (String, String) -> Boolean,
     dspGain: Float,
     eqGainsDb: List<Float>,
     onDspGainChange: (Float) -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onResetEq: () -> Unit,
+    eqPresets: List<EqPreset>,
+    onApplyEqPreset: (EqPreset) -> Unit,
+    onSaveEqPreset: (String) -> Boolean,
+    onDeleteEqPreset: (String) -> Boolean,
     onOpenDrawer: () -> Unit,
     onPlayTrackList: (List<LibraryTrack>, Int) -> Unit,
     onPickFolder: () -> Unit,
@@ -2356,6 +2981,13 @@ private fun CollapsedHomeWithPillPlayer(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    EqualizerPresetSelector(
+                        presets = eqPresets,
+                        gainsDb = eqGainsDb,
+                        onApply = onApplyEqPreset,
+                        onSave = onSaveEqPreset,
+                        onDelete = onDeleteEqPreset
+                    )
                     Equalizer5BandCard(
                         gainsDb = eqGainsDb,
                         onBandChange = onEqBandChange,
@@ -2398,6 +3030,17 @@ private fun CollapsedHomeWithPillPlayer(
                         )
                     }
                 }
+            } else if (activeSection == LibrarySection.PLAYLISTS) {
+                UserPlaylistsPanel(
+                    playlists = userPlaylists,
+                    libraryTracks = tracks,
+                    onCreatePlaylist = onCreatePlaylist,
+                    onRenamePlaylist = onRenamePlaylist,
+                    onDeletePlaylist = onDeletePlaylist,
+                    onAddTrack = onAddTrackToPlaylist,
+                    onRemoveTrack = onRemoveTrackFromPlaylist,
+                    onPlayTrackList = onPlayTrackList
+                )
             } else if (isScanning && filteredTracks.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
