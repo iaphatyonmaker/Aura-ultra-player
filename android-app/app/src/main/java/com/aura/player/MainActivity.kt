@@ -73,6 +73,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -189,7 +190,8 @@ private enum class LibrarySection(val title: String) {
     RECENTLY_PLAYED("Reproducidas recientemente"),
     MOST_PLAYED("Más escuchadas"),
     FOLDERS("Carpetas"),
-    AUDIO_STUDIO("Ecualizador y Audio")
+    AUDIO_STUDIO("Ecualizador y Audio"),
+    SETTINGS("Ajustes")
 }
 
 private enum class SortOrder(val label: String) {
@@ -197,6 +199,22 @@ private enum class SortOrder(val label: String) {
     ARTIST("Artista"),
     ALBUM("Álbum")
 }
+
+private enum class LibraryQuickFilter(val label: String) {
+    ALL("Todas"),
+    HI_RES("Hi-Res"),
+    LOSSLESS("Lossless"),
+    ALERTS("Alertas")
+}
+
+private fun isHiResTrack(track: LibraryTrack): Boolean =
+    track.sampleRateHz > 48_000 || track.bitDepth >= 24
+
+private fun isLosslessTrack(track: LibraryTrack): Boolean =
+    track.codecName.uppercase(Locale.ROOT) in setOf("FLAC", "ALAC", "PCM", "DSD")
+
+private fun hasScannerAlert(track: LibraryTrack): Boolean =
+    track.isDamaged || track.suspiciousHiRes || track.inspectionUnavailable
 
 private data class TrackMetadata(
     val title: String,
@@ -728,33 +746,9 @@ private fun recordTrackPlay(context: Context, uri: String): PlaybackLibraryStats
             ),
             history = (listOf(PlayedTrackEvent(uri, now)) + current.history).take(500)
         )
-        val tracksJson = JSONArray().apply {
-            updated.tracks.forEach { (trackUri, stats) ->
-                put(
-                    JSONObject().apply {
-                        put("uri", trackUri)
-                        put("count", stats.playCount)
-                        put("lastPlayedAt", stats.lastPlayedAt)
-                    }
-                )
-            }
-        }
-        val historyJson = JSONArray().apply {
-            updated.history.forEach { event ->
-                put(
-                    JSONObject().apply {
-                        put("uri", event.uri)
-                        put("playedAt", event.playedAt)
-                    }
-                )
-            }
-        }
         val saved = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
             .edit()
-            .putString(
-                "playback_library_stats_v1",
-                JSONObject().put("tracks", tracksJson).put("history", historyJson).toString()
-            )
+            .putString("playback_library_stats_v1", playbackStatsToJson(updated).toString())
             .commit()
         if (!saved) {
             android.util.Log.e("AuraPlaybackStats", "No se pudieron guardar las estadísticas de reproducción")
@@ -839,12 +833,259 @@ private data class EqPreset(
     val isCustom: Boolean = false
 )
 
+private data class PlayerBackupData(
+    val playlists: List<UserPlaylist>,
+    val favoriteUris: Set<String>,
+    val playbackStats: PlaybackLibraryStats,
+    val eqPresets: List<EqPreset>
+)
+
 private val builtInEqPresets = listOf(
     EqPreset("Plano", List(10) { 0f }),
     EqPreset("Bass Boost", listOf(6f, 5f, 4f, 3f, 1f, 0f, 0f, 0f, 0f, 0f)),
     EqPreset("Vocal", listOf(-2f, -1f, 0f, 2f, 4f, 4f, 3f, 1f, 0f, 0f)),
     EqPreset("Hi-Res", listOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 1f, 2f, 2f))
 )
+
+private fun playlistsToJson(playlists: List<UserPlaylist>): JSONArray =
+    JSONArray().apply {
+        playlists.forEach { playlist ->
+            put(
+                JSONObject().apply {
+                    put("id", playlist.id)
+                    put("name", playlist.name)
+                    put("tracks", JSONArray(playlist.trackUris.distinct()))
+                }
+            )
+        }
+    }
+
+private fun playbackStatsToJson(stats: PlaybackLibraryStats): JSONObject {
+    val tracks = JSONArray().apply {
+        stats.tracks.toSortedMap().forEach { (uri, item) ->
+            put(
+                JSONObject().apply {
+                    put("uri", uri)
+                    put("count", item.playCount)
+                    put("lastPlayedAt", item.lastPlayedAt)
+                }
+            )
+        }
+    }
+    val history = JSONArray().apply {
+        stats.history.forEach { event ->
+            put(
+                JSONObject().apply {
+                    put("uri", event.uri)
+                    put("playedAt", event.playedAt)
+                }
+            )
+        }
+    }
+    return JSONObject().put("tracks", tracks).put("history", history)
+}
+
+private fun eqPresetsToJson(presets: List<EqPreset>): JSONArray =
+    JSONArray().apply {
+        presets.forEach { preset ->
+            put(
+                JSONObject().apply {
+                    put("name", preset.name)
+                    put("gains", JSONArray(preset.gainsDb))
+                }
+            )
+        }
+    }
+
+private fun buildPlayerBackupJson(
+    playlists: List<UserPlaylist>,
+    favoriteUris: Set<String>,
+    playbackStats: PlaybackLibraryStats,
+    eqPresets: List<EqPreset>
+): String =
+    JSONObject().apply {
+        put("format", "aura-ultra-player-backup")
+        put("version", 1)
+        put("exportedAt", System.currentTimeMillis())
+        put("playlists", playlistsToJson(playlists))
+        put("favorites", JSONArray(favoriteUris.sorted()))
+        put("playbackStats", playbackStatsToJson(playbackStats))
+        put("eqPresets", eqPresetsToJson(eqPresets))
+    }.toString()
+
+private fun parsePlayerBackup(json: String): PlayerBackupData {
+    val root = JSONObject(json)
+    require(root.optString("format") == "aura-ultra-player-backup") {
+        "El archivo no es un respaldo de Aura Ultra Player."
+    }
+    require(root.optInt("version", -1) == 1) {
+        "La versión del respaldo no es compatible."
+    }
+
+    val playlists = buildList {
+        val entries = root.getJSONArray("playlists")
+        for (index in 0 until entries.length()) {
+            val item = entries.getJSONObject(index)
+            val id = item.getString("id").trim()
+            val name = item.getString("name").trim()
+            require(id.isNotBlank() && name.isNotBlank()) {
+                "El respaldo contiene una playlist sin ID o nombre."
+            }
+            val tracks = buildList {
+                val trackEntries = item.getJSONArray("tracks")
+                for (trackIndex in 0 until trackEntries.length()) {
+                    val uri = trackEntries.getString(trackIndex).trim()
+                    require(uri.isNotBlank()) { "El respaldo contiene una URI de pista vacía." }
+                    add(uri)
+                }
+            }.distinct()
+            add(UserPlaylist(id, name, tracks))
+        }
+    }
+
+    val favorites = buildSet {
+        val entries = root.getJSONArray("favorites")
+        for (index in 0 until entries.length()) {
+            val uri = entries.getString(index).trim()
+            require(uri.isNotBlank()) { "El respaldo contiene un favorito vacío." }
+            add(uri)
+        }
+    }
+
+    val statsJson = root.getJSONObject("playbackStats")
+    val statsTracks = buildMap {
+        val entries = statsJson.getJSONArray("tracks")
+        for (index in 0 until entries.length()) {
+            val item = entries.getJSONObject(index)
+            val uri = item.getString("uri").trim()
+            val count = item.getInt("count")
+            val lastPlayedAt = item.getLong("lastPlayedAt")
+            require(uri.isNotBlank() && count >= 0 && lastPlayedAt >= 0L) {
+                "El respaldo contiene estadísticas de reproducción inválidas."
+            }
+            if (count > 0) put(uri, TrackPlayStats(count, lastPlayedAt))
+        }
+    }
+    val history = buildList {
+        val entries = statsJson.getJSONArray("history")
+        for (index in 0 until entries.length()) {
+            val item = entries.getJSONObject(index)
+            val uri = item.getString("uri").trim()
+            val playedAt = item.getLong("playedAt")
+            require(uri.isNotBlank() && playedAt > 0L) {
+                "El respaldo contiene entradas de historial inválidas."
+            }
+            add(PlayedTrackEvent(uri, playedAt))
+        }
+    }.distinctBy { it.uri to it.playedAt }
+        .sortedByDescending { it.playedAt }
+        .take(500)
+
+    val presetsByName = linkedMapOf<String, EqPreset>()
+    val presetEntries = root.getJSONArray("eqPresets")
+    for (index in 0 until presetEntries.length()) {
+        val item = presetEntries.getJSONObject(index)
+        val name = item.getString("name").trim()
+        require(name.isNotBlank() && builtInEqPresets.none { it.name.equals(name, true) }) {
+            "El respaldo contiene un nombre de preset no válido."
+        }
+        val values = item.getJSONArray("gains")
+        require(values.length() == 5 || values.length() == 10) {
+            "El respaldo contiene un preset EQ con un número de bandas no válido."
+        }
+        val gains = buildList {
+            for (band in 0 until values.length()) {
+                val gain = values.getDouble(band)
+                require(gain.isFinite()) { "El respaldo contiene una ganancia EQ no válida." }
+                add(gain.toFloat().coerceIn(-12f, 12f))
+            }
+        }
+        val expandedGains = if (gains.size == 5) expandLegacyEqPreset(gains) else gains
+        presetsByName[name.lowercase(Locale.ROOT)] = EqPreset(name, expandedGains, isCustom = true)
+    }
+
+    return PlayerBackupData(
+        playlists = playlists,
+        favoriteUris = favorites,
+        playbackStats = PlaybackLibraryStats(statsTracks, history),
+        eqPresets = presetsByName.values.toList()
+    )
+}
+
+private fun mergePlayerBackup(
+    local: PlayerBackupData,
+    imported: PlayerBackupData
+): PlayerBackupData {
+    val playlists = local.playlists.toMutableList()
+    imported.playlists.forEach { incoming ->
+        val existingIndex = playlists.indexOfFirst { it.name.equals(incoming.name, ignoreCase = true) }
+        if (existingIndex >= 0) {
+            val existing = playlists[existingIndex]
+            playlists[existingIndex] = existing.copy(
+                trackUris = (existing.trackUris + incoming.trackUris).distinct()
+            )
+        } else {
+            val id = incoming.id.takeIf { candidate -> playlists.none { it.id == candidate } }
+                ?: UUID.randomUUID().toString()
+            playlists += incoming.copy(id = id)
+        }
+    }
+
+    val mergedStatsTracks = (local.playbackStats.tracks.keys + imported.playbackStats.tracks.keys)
+        .associateWith { uri ->
+            val localStats = local.playbackStats.tracks[uri]
+            val importedStats = imported.playbackStats.tracks[uri]
+            TrackPlayStats(
+                playCount = maxOf(localStats?.playCount ?: 0, importedStats?.playCount ?: 0),
+                lastPlayedAt = maxOf(localStats?.lastPlayedAt ?: 0L, importedStats?.lastPlayedAt ?: 0L)
+            )
+        }
+    val mergedHistory = (local.playbackStats.history + imported.playbackStats.history)
+        .distinctBy { it.uri to it.playedAt }
+        .sortedByDescending { it.playedAt }
+        .take(500)
+    val presetsByName = linkedMapOf<String, EqPreset>()
+    local.eqPresets.forEach { presetsByName[it.name.lowercase(Locale.ROOT)] = it }
+    imported.eqPresets.forEach { presetsByName[it.name.lowercase(Locale.ROOT)] = it }
+
+    return PlayerBackupData(
+        playlists = playlists,
+        favoriteUris = local.favoriteUris + imported.favoriteUris,
+        playbackStats = PlaybackLibraryStats(mergedStatsTracks, mergedHistory),
+        eqPresets = presetsByName.values.toList()
+    )
+}
+
+private fun persistPlayerBackup(context: Context, data: PlayerBackupData): Boolean =
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putString("user_playlists_v1", playlistsToJson(data.playlists).toString())
+        .putStringSet("favorite_track_uris_v1", data.favoriteUris.toSet())
+        .putString("playback_library_stats_v1", playbackStatsToJson(data.playbackStats).toString())
+        .putString("custom_eq_presets_v1", eqPresetsToJson(data.eqPresets).toString())
+        .commit()
+
+private const val MAX_PLAYER_BACKUP_CHARS = 16 * 1024 * 1024
+
+private fun readPlayerBackupText(context: Context, uri: Uri): String {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw IllegalStateException("No se pudo abrir el archivo seleccionado.")
+    return input.bufferedReader(Charsets.UTF_8).use { reader ->
+        val text = StringBuilder()
+        val buffer = CharArray(8_192)
+        while (true) {
+            val remaining = MAX_PLAYER_BACKUP_CHARS + 1 - text.length
+            if (remaining <= 0) throw IllegalArgumentException("El archivo de respaldo es demasiado grande.")
+            val count = reader.read(buffer, 0, minOf(buffer.size, remaining))
+            if (count < 0) break
+            text.append(buffer, 0, count)
+        }
+        if (text.length > MAX_PLAYER_BACKUP_CHARS) {
+            throw IllegalArgumentException("El archivo de respaldo es demasiado grande.")
+        }
+        text.toString()
+    }
+}
 
 private fun loadUserPlaylists(context: Context): List<UserPlaylist> {
     val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
@@ -873,19 +1114,9 @@ private fun loadUserPlaylists(context: Context): List<UserPlaylist> {
 }
 
 private fun saveUserPlaylists(context: Context, playlists: List<UserPlaylist>): Boolean {
-    val array = JSONArray()
-    playlists.forEach { playlist ->
-        array.put(
-            JSONObject().apply {
-                put("id", playlist.id)
-                put("name", playlist.name)
-                put("tracks", JSONArray(playlist.trackUris.distinct()))
-            }
-        )
-    }
     return context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .edit()
-        .putString("user_playlists_v1", array.toString())
+        .putString("user_playlists_v1", playlistsToJson(playlists).toString())
         .commit()
 }
 
@@ -935,18 +1166,9 @@ private fun expandLegacyEqPreset(gains: List<Float>): List<Float> =
         }
 
 private fun saveCustomEqPresets(context: Context, presets: List<EqPreset>): Boolean {
-    val array = JSONArray()
-    presets.forEach { preset ->
-        array.put(
-            JSONObject().apply {
-                put("name", preset.name)
-                put("gains", JSONArray(preset.gainsDb))
-            }
-        )
-    }
     return context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .edit()
-        .putString("custom_eq_presets_v1", array.toString())
+        .putString("custom_eq_presets_v1", eqPresetsToJson(presets).toString())
         .commit()
 }
 
@@ -1632,6 +1854,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var favoriteUris by remember { mutableStateOf(loadFavoriteUris(context)) }
     var playbackLibraryStats by remember { mutableStateOf(loadPlaybackLibraryStats(context)) }
     var pendingExportPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var pendingBackupExportJson by remember { mutableStateOf<String?>(null) }
     var isUserScrubbing by remember { mutableStateOf(false) }
     var finishedTrackHandled by remember { mutableStateOf(false) }
 
@@ -2001,6 +2224,86 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 if (exported) "Lista exportada como M3U." else "No se pudo exportar la lista M3U.",
                 android.widget.Toast.LENGTH_LONG
             ).show()
+        }
+    }
+    val backupScope = rememberCoroutineScope()
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val json = pendingBackupExportJson
+        pendingBackupExportJson = null
+        if (uri != null && json != null) {
+            backupScope.launch {
+                val exported = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                            it.write(json)
+                        } ?: throw IllegalStateException("No se pudo abrir el destino del respaldo.")
+                    }
+                    true
+                } catch (error: Exception) {
+                    android.util.Log.e("AuraBackup", "No se pudo exportar el respaldo", error)
+                    false
+                }
+                android.widget.Toast.makeText(
+                    context,
+                    if (exported) "Respaldo JSON exportado." else "No se pudo exportar el respaldo JSON.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            backupScope.launch {
+                var importError: Exception? = null
+                val imported = try {
+                    withContext(Dispatchers.IO) {
+                        parsePlayerBackup(readPlayerBackupText(context, uri).removePrefix("\uFEFF"))
+                    }
+                } catch (error: Exception) {
+                    importError = error
+                    android.util.Log.e("AuraBackup", "No se pudo leer o validar el respaldo", error)
+                    null
+                }
+                if (imported == null) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "No se pudo importar el respaldo: ${importError?.message ?: "archivo inválido"}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val merged = mergePlayerBackup(
+                    PlayerBackupData(userPlaylists, favoriteUris, playbackLibraryStats, customEqPresets),
+                    imported
+                )
+                val persisted = try {
+                    withContext(Dispatchers.IO) { persistPlayerBackup(context, merged) }
+                } catch (error: Exception) {
+                    android.util.Log.e("AuraBackup", "No se pudieron guardar los datos importados", error)
+                    false
+                }
+                if (!persisted) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "No se pudieron guardar los datos importados.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                userPlaylists = merged.playlists
+                favoriteUris = merged.favoriteUris
+                playbackLibraryStats = merged.playbackStats
+                customEqPresets = merged.eqPresets
+                android.widget.Toast.makeText(
+                    context,
+                    "Respaldo fusionado: playlists, favoritos, estadísticas y presets EQ actualizados.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -2734,6 +3037,18 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onApplyEqPreset = { applyEqPreset(it) },
                         onSaveEqPreset = { saveEqPreset(it) },
                         onDeleteEqPreset = { deleteEqPreset(it) },
+                        onExportBackup = {
+                            pendingBackupExportJson = buildPlayerBackupJson(
+                                userPlaylists,
+                                favoriteUris,
+                                playbackLibraryStats,
+                                customEqPresets
+                            )
+                            exportBackupLauncher.launch("Aura-Ultra-Player-backup.json")
+                        },
+                        onImportBackup = {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/json", "text/plain"))
+                        },
                         onOpenDrawer = { isDrawerOpen = true },
                         onPlayTrackList = { list, idx -> playFromQueue(list, idx) },
                         onPickFolder = { folderPicker.launch(null) },
@@ -2800,7 +3115,8 @@ private fun BlurLibraryDrawer(
         Triple(LibrarySection.RECENTLY_PLAYED, Icons.Outlined.History, "Reproducidas recientemente"),
         Triple(LibrarySection.MOST_PLAYED, Icons.Outlined.Leaderboard, "Más escuchadas"),
         Triple(LibrarySection.FOLDERS, Icons.Outlined.FolderOpen, "Carpetas"),
-        Triple(LibrarySection.AUDIO_STUDIO, Icons.Outlined.GraphicEq, "Ecualizador y Audio")
+        Triple(LibrarySection.AUDIO_STUDIO, Icons.Outlined.GraphicEq, "Ecualizador y Audio"),
+        Triple(LibrarySection.SETTINGS, Icons.Outlined.Settings, "Ajustes")
     )
 
     Column(
@@ -2822,7 +3138,8 @@ private fun BlurLibraryDrawer(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 20.dp),
+            .padding(horizontal = 14.dp, vertical = 20.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         items.forEach { (section, icon, label) ->
@@ -4385,6 +4702,58 @@ private fun CrossfadeControlBar(
 }
 
 @Composable
+private fun PlayerBackupSettingsPanel(
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Respaldo de datos",
+            color = TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = "Exporta o importa playlists, favoritos, estadísticas de reproducción y presets personalizados del ecualizador en un solo archivo JSON.",
+            color = TextSecondary,
+            fontSize = 13.sp
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onExportBackup,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Exportar JSON")
+            }
+            OutlinedButton(
+                onClick = onImportBackup,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Importar JSON")
+            }
+        }
+        Text(
+            text = "Al importar, las listas se combinan por nombre, los favoritos por URI, se conserva el mayor contador por pista y los presets con el mismo nombre se actualizan.",
+            color = TextSecondary,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
 private fun CollapsedHomeWithPillPlayer(
     songsListState: LazyListState,
     categoriesListState: LazyListState,
@@ -4434,6 +4803,8 @@ private fun CollapsedHomeWithPillPlayer(
     onApplyEqPreset: (EqPreset) -> Unit,
     onSaveEqPreset: (String) -> Boolean,
     onDeleteEqPreset: (String) -> Boolean,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onOpenDrawer: () -> Unit,
     onPlayTrackList: (List<LibraryTrack>, Int) -> Unit,
     onPickFolder: () -> Unit,
@@ -4443,6 +4814,9 @@ private fun CollapsedHomeWithPillPlayer(
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
+    var libraryQuickFilter by remember(activeSection) {
+        mutableStateOf(LibraryQuickFilter.ALL)
+    }
     var showSearchBar by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
 
@@ -4463,7 +4837,12 @@ private fun CollapsedHomeWithPillPlayer(
         }
     }
 
-    val filteredTracks = remember(sectionTracks, searchQuery, selectedCategoryFilter) {
+    val filteredTracks = remember(
+        sectionTracks,
+        searchQuery,
+        selectedCategoryFilter,
+        libraryQuickFilter
+    ) {
         val byCategory = if (selectedCategoryFilter != null) {
             val (sec, catName) = selectedCategoryFilter
             sectionTracks.filter { track ->
@@ -4479,12 +4858,18 @@ private fun CollapsedHomeWithPillPlayer(
         } else {
             sectionTracks
         }
+        val byQuickFilter = when (libraryQuickFilter) {
+            LibraryQuickFilter.ALL -> byCategory
+            LibraryQuickFilter.HI_RES -> byCategory.filter(::isHiResTrack)
+            LibraryQuickFilter.LOSSLESS -> byCategory.filter(::isLosslessTrack)
+            LibraryQuickFilter.ALERTS -> byCategory.filter(::hasScannerAlert)
+        }
 
         if (searchQuery.isBlank()) {
-            byCategory
+            byQuickFilter
         } else {
             val q = searchQuery.trim().lowercase(Locale.getDefault())
-            byCategory.filter {
+            byQuickFilter.filter {
                 it.title.lowercase(Locale.getDefault()).contains(q) ||
                     it.artist.lowercase(Locale.getDefault()).contains(q) ||
                     it.album.lowercase(Locale.getDefault()).contains(q)
@@ -4669,6 +5054,25 @@ private fun CollapsedHomeWithPillPlayer(
             }
             Spacer(modifier = Modifier.height(10.dp))
 
+            if (activeSection == LibrarySection.ALL_SONGS && selectedCategoryFilter == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LibraryQuickFilter.values().forEach { filter ->
+                        FilterChip(
+                            selected = libraryQuickFilter == filter,
+                            onClick = { libraryQuickFilter = filter },
+                            label = { Text(filter.label) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
             if (activeSection == LibrarySection.AUDIO_STUDIO) {
                 Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -4742,6 +5146,11 @@ private fun CollapsedHomeWithPillPlayer(
                         )
                     }
                 }
+            } else if (activeSection == LibrarySection.SETTINGS) {
+                PlayerBackupSettingsPanel(
+                    onExportBackup = onExportBackup,
+                    onImportBackup = onImportBackup
+                )
             } else if (activeSection == LibrarySection.PLAYLISTS) {
                 UserPlaylistsPanel(
                     playlists = userPlaylists,
@@ -4947,7 +5356,19 @@ private fun CollapsedHomeWithPillPlayer(
                     }
                 }
             } else {
-                if (filteredTracks.isEmpty() && activeSection in setOf(
+                if (filteredTracks.isEmpty() &&
+                    activeSection == LibrarySection.ALL_SONGS &&
+                    (libraryQuickFilter != LibraryQuickFilter.ALL || searchQuery.isNotBlank())
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "No se encontraron pistas con los filtros actuales.",
+                            color = TextSecondary,
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else if (filteredTracks.isEmpty() && activeSection in setOf(
                         LibrarySection.FAVORITES,
                         LibrarySection.RECENTLY_PLAYED,
                         LibrarySection.MOST_PLAYED
