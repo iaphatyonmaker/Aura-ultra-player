@@ -24,9 +24,6 @@ import android.media.AudioFormat
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
-import android.media.MediaMetadata
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -39,6 +36,12 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.media.MediaBrowserCompat
+import androidx.media.MediaBrowserServiceCompat
+import androidx.media.MediaDescriptionCompat
+import androidx.media.MediaMetadataCompat
+import androidx.media.MediaSessionCompat
+import androidx.media.PlaybackStateCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
@@ -124,11 +127,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -153,25 +158,136 @@ import kotlin.math.ln
 import kotlin.math.PI
 import kotlin.math.sin
 
-private val BgDark = Color(0xFF0A0B0E)
-private val CardGlassStart = Color(0xFF1F2330).copy(alpha = 0.78f)
-private val CardGlassEnd = Color(0xFF12151E).copy(alpha = 0.88f)
+private enum class AppearanceMode(val title: String, val description: String) {
+    AURA_DARK("Oscuro Aura", "Tema actual"),
+    OLED_BLACK("Negro OLED", "Negro puro para pantallas OLED"),
+    PEARL_WHITE("Blanco Perla", "Claro, con acentos carmesí y oro")
+}
 
-private val DrawerGlassBg = Color(0xFF131620).copy(alpha = 0.88f)
-private val SubtleBorder = Color.White.copy(alpha = 0.11f)
-private val TextPrimary = Color(0xFFF3F5F8)
-private val TextSecondary = Color(0xFF98A0B0)
-private val SoftAccent = Color(0xFFA7B8D9)
-private val GoldAccent = Color(0xFFFFD54A)
-private val GoldStaticBrush = Brush.linearGradient(
-    colors = listOf(
-        Color(0xFFB8860B),
-        Color(0xFFFFD54A),
-        Color(0xFFFFF6C8),
-        Color(0xFFFFD54A),
-        Color(0xFFB8860B)
-    )
+private enum class AlbumViewMode(val title: String) {
+    COMPACT("Compacta"),
+    GRID("Cuadrícula")
+}
+
+private data class AppearancePalette(
+    val background: Color,
+    val cardStart: Color,
+    val cardEnd: Color,
+    val drawer: Color,
+    val border: Color,
+    val text: Color,
+    val secondaryText: Color,
+    val accent: Color,
+    val gold: Color,
+    val goldGradient: List<Color>
 )
+
+private object AppearanceState {
+    val mode = mutableStateOf(AppearanceMode.AURA_DARK)
+
+    val palette: AppearancePalette
+        get() = when (mode.value) {
+            AppearanceMode.AURA_DARK -> AppearancePalette(
+                background = Color(0xFF0A0B0E),
+                cardStart = Color(0xFF1F2330).copy(alpha = 0.78f),
+                cardEnd = Color(0xFF12151E).copy(alpha = 0.88f),
+                drawer = Color(0xFF131620).copy(alpha = 0.88f),
+                border = Color.White.copy(alpha = 0.11f),
+                text = Color(0xFFF3F5F8),
+                secondaryText = Color(0xFF98A0B0),
+                accent = Color(0xFFA7B8D9),
+                gold = Color(0xFFFFD54A),
+                goldGradient = listOf(
+                    Color(0xFFB8860B),
+                    Color(0xFFFFD54A),
+                    Color(0xFFFFF6C8),
+                    Color(0xFFFFD54A),
+                    Color(0xFFB8860B)
+                )
+            )
+            AppearanceMode.OLED_BLACK -> AppearancePalette(
+                background = Color.Black,
+                cardStart = Color(0xFF111115),
+                cardEnd = Color(0xFF08080A),
+                drawer = Color(0xFF09090B),
+                border = Color.White.copy(alpha = 0.13f),
+                text = Color(0xFFF5F5F7),
+                secondaryText = Color(0xFFA3A5AE),
+                accent = Color(0xFFC1CBE0),
+                gold = Color(0xFFFFB300),
+                goldGradient = listOf(
+                    Color(0xFFD4AF37),
+                    Color(0xFFFFB300),
+                    Color(0xFFFFD966),
+                    Color(0xFFFFB300),
+                    Color(0xFFD4AF37)
+                )
+            )
+            AppearanceMode.PEARL_WHITE -> AppearancePalette(
+                background = Color(0xFFFAFAFC),
+                cardStart = Color.White,
+                cardEnd = Color(0xFFFFFFFF),
+                drawer = Color.White,
+                border = Color(0xFF121318).copy(alpha = 0.14f),
+                text = Color(0xFF121318),
+                secondaryText = Color(0xFF4C4D55),
+                accent = Color(0xFFD91E36),
+                gold = Color(0xFFD4AF37),
+                goldGradient = listOf(
+                    Color(0xFFD4AF37),
+                    Color(0xFFFFB300),
+                    Color(0xFFFFD45C),
+                    Color(0xFFFFB300),
+                    Color(0xFFD4AF37)
+                )
+            )
+        }
+}
+
+private val BgDark: Color get() = AppearanceState.palette.background
+private val CardGlassStart: Color get() = AppearanceState.palette.cardStart
+private val CardGlassEnd: Color get() = AppearanceState.palette.cardEnd
+private val DrawerGlassBg: Color get() = AppearanceState.palette.drawer
+private val SubtleBorder: Color get() = AppearanceState.palette.border
+private val TextPrimary: Color get() = AppearanceState.palette.text
+private val TextSecondary: Color get() = AppearanceState.palette.secondaryText
+private val SoftAccent: Color get() = AppearanceState.palette.accent
+private val GoldAccent: Color get() = AppearanceState.palette.gold
+private val GoldStaticBrush: Brush get() = Brush.linearGradient(AppearanceState.palette.goldGradient)
+
+@Composable
+private fun AuraMaterialTheme(content: @Composable () -> Unit) {
+    val mode = AppearanceState.mode.value
+    val colorScheme = if (mode == AppearanceMode.PEARL_WHITE) {
+        lightColorScheme(
+            primary = Color(0xFFD91E36),
+            onPrimary = Color.White,
+            secondary = Color(0xFFD4AF37),
+            onSecondary = Color(0xFF121318),
+            tertiary = Color(0xFFFFB300),
+            onTertiary = Color(0xFF121318),
+            background = Color(0xFFFAFAFC),
+            onBackground = Color(0xFF121318),
+            surface = Color.White,
+            onSurface = Color(0xFF121318),
+            surfaceVariant = Color(0xFFF1F1F5),
+            onSurfaceVariant = Color(0xFF4C4D55),
+            outline = Color(0xFF777880)
+        )
+    } else {
+        darkColorScheme(
+            primary = AppearanceState.palette.accent,
+            secondary = AppearanceState.palette.gold,
+            background = AppearanceState.palette.background,
+            surface = AppearanceState.palette.cardEnd,
+            onBackground = AppearanceState.palette.text,
+            onSurface = AppearanceState.palette.text,
+            outline = AppearanceState.palette.secondaryText
+        )
+    }
+    MaterialTheme(colorScheme = colorScheme, content = content)
+}
+
 private val EqBandLabels = listOf("31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz")
 
 private val AudioExtensions = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "aiff", "wma", "dsf", "dff")
@@ -777,11 +893,14 @@ private fun loadFavoriteUris(context: Context): Set<String> =
         .orEmpty()
         .toSet()
 
-private fun saveFavoriteUris(context: Context, uris: Set<String>): Boolean =
-    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+private fun saveFavoriteUris(context: Context, uris: Set<String>): Boolean {
+    val saved = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .edit()
         .putStringSet("favorite_track_uris_v1", uris.toSet())
         .commit()
+    if (saved) AuraPlaybackService.notifyBrowserLibraryChanged()
+    return saved
+}
 
 private fun loadPlaybackLibraryStats(context: Context): PlaybackLibraryStats {
     val raw = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
@@ -1194,10 +1313,12 @@ private fun loadUserPlaylists(context: Context): List<UserPlaylist> {
 }
 
 private fun saveUserPlaylists(context: Context, playlists: List<UserPlaylist>): Boolean {
-    return context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+    val saved = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .edit()
         .putString("user_playlists_v1", playlistsToJson(playlists).toString())
         .commit()
+    if (saved) AuraPlaybackService.notifyBrowserLibraryChanged()
+    return saved
 }
 
 private fun loadCustomEqPresets(context: Context): List<EqPreset> {
@@ -1742,6 +1863,32 @@ private fun saveStereoBalance(context: Context, balance: Float) {
         .apply()
 }
 
+private fun loadAppearanceMode(context: Context): AppearanceMode {
+    val value = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getString("appearance_mode_v1", AppearanceMode.AURA_DARK.name)
+    return AppearanceMode.values().firstOrNull { it.name == value } ?: AppearanceMode.AURA_DARK
+}
+
+private fun saveAppearanceMode(context: Context, mode: AppearanceMode) {
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putString("appearance_mode_v1", mode.name)
+        .apply()
+}
+
+private fun loadAlbumViewMode(context: Context): AlbumViewMode {
+    val value = context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getString("album_view_mode_v1", AlbumViewMode.COMPACT.name)
+    return AlbumViewMode.values().firstOrNull { it.name == value } ?: AlbumViewMode.COMPACT
+}
+
+private fun saveAlbumViewMode(context: Context, mode: AlbumViewMode) {
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putString("album_view_mode_v1", mode.name)
+        .apply()
+}
+
 private fun loadReplayGainMode(context: Context): Int =
     context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .getInt("replay_gain_mode_v1", 0)
@@ -1878,8 +2025,9 @@ class MainActivity : ComponentActivity() {
             )
         }.start()
 
+        AppearanceState.mode.value = loadAppearanceMode(applicationContext)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            AuraMaterialTheme {
                 AuraSwayInspiredApp(
                     coreReady = coreReady,
                     precisionBits = precisionBits
@@ -1907,6 +2055,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     val context = LocalContext.current
+
+    var appearanceMode by remember { mutableStateOf(loadAppearanceMode(context)) }
+    var albumViewMode by remember { mutableStateOf(loadAlbumViewMode(context)) }
+    SideEffect {
+        AppearanceState.mode.value = appearanceMode
+        val activity = context as? ComponentActivity
+        if (activity != null) {
+            WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
+                isAppearanceLightStatusBars = appearanceMode == AppearanceMode.PEARL_WHITE
+                isAppearanceLightNavigationBars = appearanceMode == AppearanceMode.PEARL_WHITE
+            }
+        }
+    }
 
     var isPlaying by remember { mutableStateOf(false) }
     var isShuffle by remember { mutableStateOf(false) }
@@ -1948,6 +2109,15 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
 
     fun refreshPersistedReadUris() {
         persistedReadUris = readPersistedReadUriSet(context)
+    }
+    fun updateAppearanceMode(mode: AppearanceMode) {
+        appearanceMode = mode
+        AppearanceState.mode.value = mode
+        saveAppearanceMode(context, mode)
+    }
+    fun updateAlbumViewMode(mode: AlbumViewMode) {
+        albumViewMode = mode
+        saveAlbumViewMode(context, mode)
     }
     val allScannedTracks by BackgroundLibraryManager.tracks.collectAsState()
     val isScanning by BackgroundLibraryManager.isScanning.collectAsState()
@@ -2841,6 +3011,24 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         PlaybackCommandBus.metadataProvider = {
             currentTrack?.let { PlaybackMetadata(it.title, it.artist, (durationSeconds * 1000).toLong()) }
         }
+        PlaybackCommandBus.onExternalQueueChanged = { externalQueue ->
+            queue = externalQueue
+            currentIndex = PlaybackStateHolder.index.coerceIn(externalQueue.indices)
+            currentTrack = externalQueue.getOrNull(currentIndex)
+            repeatMode = 0
+            isShuffle = false
+            elapsedSeconds = 0.0
+            durationSeconds = AudioBridge.nativeGetDurationSeconds()
+            progress = 0f
+            sampleRateHz = AudioBridge.nativeGetSampleRate()
+            bitDepth = AudioBridge.nativeGetBitDepth()
+            realFormat = AudioBridge.nativeGetCodecName()
+            currentTrack?.let { trackFormat = detectAudioFormat(context, it.sourceUri, it.fileName) }
+            isPlaying = true
+            finishedTrackHandled = false
+            PlaybackStateHolder.elapsed = 0.0
+            PlaybackStateHolder.duration = durationSeconds
+        }
         onDispose {
             PlaybackCommandBus.onPlay = null
             PlaybackCommandBus.onPause = null
@@ -2850,6 +3038,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             PlaybackCommandBus.onPlaybackStatsChanged = null
             PlaybackCommandBus.isPlayingProvider = null
             PlaybackCommandBus.metadataProvider = null
+            PlaybackCommandBus.onExternalQueueChanged = null
         }
     }
 
@@ -3110,6 +3299,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         songsListState = libraryListState,
                         categoriesListState = categoryListState,
                         activeSection = activeSection,
+                        appearanceMode = appearanceMode,
+                        albumViewMode = albumViewMode,
+                        onAppearanceModeChange = { updateAppearanceMode(it) },
+                        onAlbumViewModeChange = { updateAlbumViewMode(it) },
                         selectedCategoryFilter = selectedCategoryFilter,
                         onClearCategoryFilter = { selectedCategoryFilter = null },
                         onSelectCategoryFilter = { sec, name -> selectedCategoryFilter = sec to name },
@@ -5145,10 +5338,90 @@ private fun PlayerBackupSettingsPanel(
 }
 
 @Composable
+private fun AppearanceSettingsPanel(
+    appearanceMode: AppearanceMode,
+    albumViewMode: AlbumViewMode,
+    onAppearanceModeChange: (AppearanceMode) -> Unit,
+    onAlbumViewModeChange: (AlbumViewMode) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CardGlassEnd)
+            .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Apariencia",
+            color = TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text("Tema", color = TextSecondary, fontSize = 13.sp)
+        AppearanceMode.values().forEach { mode ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onAppearanceModeChange(mode) }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = appearanceMode == mode,
+                    onClick = { onAppearanceModeChange(mode) }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(mode.title, color = TextPrimary, fontSize = 14.sp)
+                    Text(mode.description, color = TextSecondary, fontSize = 11.sp)
+                }
+                val swatch = when (mode) {
+                    AppearanceMode.AURA_DARK -> Color(0xFF0A0B0E)
+                    AppearanceMode.OLED_BLACK -> Color.Black
+                    AppearanceMode.PEARL_WHITE -> Color(0xFFFAFAFC)
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(swatch)
+                        .border(1.dp, SubtleBorder, CircleShape)
+                )
+            }
+        }
+        HorizontalDivider(color = SubtleBorder)
+        Text("Vista de álbumes", color = TextSecondary, fontSize = 13.sp)
+        AlbumViewMode.values().forEach { mode ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onAlbumViewModeChange(mode) }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = albumViewMode == mode,
+                    onClick = { onAlbumViewModeChange(mode) }
+                )
+                Text(mode.title, color = TextPrimary, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun CollapsedHomeWithPillPlayer(
     songsListState: LazyListState,
     categoriesListState: LazyListState,
     activeSection: LibrarySection,
+    appearanceMode: AppearanceMode,
+    albumViewMode: AlbumViewMode,
+    onAppearanceModeChange: (AppearanceMode) -> Unit,
+    onAlbumViewModeChange: (AlbumViewMode) -> Unit,
     selectedCategoryFilter: Pair<LibrarySection, String>?,
     onClearCategoryFilter: () -> Unit,
     onSelectCategoryFilter: (LibrarySection, String) -> Unit,
@@ -5689,10 +5962,24 @@ private fun CollapsedHomeWithPillPlayer(
                     }
                 }
             } else if (activeSection == LibrarySection.SETTINGS) {
-                PlayerBackupSettingsPanel(
-                    onExportBackup = onExportBackup,
-                    onImportBackup = onImportBackup
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 100.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    AppearanceSettingsPanel(
+                        appearanceMode = appearanceMode,
+                        albumViewMode = albumViewMode,
+                        onAppearanceModeChange = onAppearanceModeChange,
+                        onAlbumViewModeChange = onAlbumViewModeChange
+                    )
+                    PlayerBackupSettingsPanel(
+                        onExportBackup = onExportBackup,
+                        onImportBackup = onImportBackup
+                    )
+                }
             } else if (activeSection == LibrarySection.PLAYLISTS) {
                 UserPlaylistsPanel(
                     playlists = userPlaylists,
@@ -5832,6 +6119,30 @@ private fun CollapsedHomeWithPillPlayer(
                         message = "No hay elementos en ${activeSection.title.lowercase(Locale.getDefault())}. Elige una carpeta primero.",
                         onPickFolder = onPickFolder
                     )
+                } else if (activeSection == LibrarySection.ALBUMS && albumViewMode == AlbumViewMode.GRID) {
+                    LazyColumn(
+                        state = categoriesListState,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 100.dp)
+                    ) {
+                        items(
+                            categories.chunked(2),
+                            key = { row -> row.joinToString("|") { it.name } }
+                        ) { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AlbumCategoryGridCard(row[0]) {
+                                    onSelectCategoryFilter(LibrarySection.ALBUMS, row[0].name)
+                                }
+                                if (row.size > 1) {
+                                    AlbumCategoryGridCard(row[1]) {
+                                        onSelectCategoryFilter(LibrarySection.ALBUMS, row[1].name)
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                 } else {
                     LazyColumn(
                         state = categoriesListState,
@@ -6128,6 +6439,62 @@ private fun CollapsedHomeWithPillPlayer(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RowScope.AlbumCategoryGridCard(
+    category: CategoryGroup,
+    onClick: () -> Unit
+) {
+    val artwork = category.tracks.firstOrNull()?.let { rememberTrackArtwork(it) }
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .clickable(onClick = onClick)
+            .padding(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (artwork != null) {
+                Image(
+                    bitmap = artwork,
+                    contentDescription = category.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Album,
+                    contentDescription = null,
+                    tint = SoftAccent,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = category.name,
+            color = TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "${category.tracks.size} canciones",
+            color = TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 1
+        )
     }
 }
 
@@ -7377,7 +7744,10 @@ private fun clearPreloadedIfCurrent(requestGeneration: Long) {
 private fun loadTrackInRust(context: Context, track: LibraryTrack): Boolean =
     synchronized(preloadOperationLock) {
         preloadRequestGeneration.incrementAndGet()
-        if (AudioBridge.isNativeLibraryLoaded()) AudioBridge.nativeClearPreloaded()
+        if (!AudioBridge.isNativeLibraryLoaded() || !AudioBridge.nativeInit()) {
+            return@synchronized false
+        }
+        AudioBridge.nativeClearPreloaded()
         val tempFile = prepareAudioFileForRust(context, track.sourceUri, track.fileName)
             ?: return@synchronized false
         try {
@@ -7452,11 +7822,16 @@ private object PlaybackCommandBus {
 
     @Volatile
     var metadataProvider: (() -> PlaybackMetadata?)? = null
+
+    @Volatile
+    var onExternalQueueChanged: ((List<LibraryTrack>) -> Unit)? = null
 }
 
-class AuraPlaybackService : Service() {
+class AuraPlaybackService : MediaBrowserServiceCompat() {
 
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaSessionCompat? = null
+    private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var libraryUpdatesJob: Job? = null
     private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
@@ -7514,11 +7889,21 @@ class AuraPlaybackService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
     override fun onCreate() {
         super.onCreate()
+        serviceInstance = this
         AuraPlaybackService.isRunning = true
+        BackgroundLibraryManager.loadCacheNow(applicationContext)
+        BackgroundLibraryManager.ensureLoaded(
+            applicationContext,
+            loadSavedFolderUris(applicationContext),
+            loadAllowExternalStorage(applicationContext)
+        )
+        libraryUpdatesJob = libraryScope.launch {
+            BackgroundLibraryManager.tracks.collect {
+                notifyBrowserChildren()
+            }
+        }
         if (AudioBridge.isNativeLibraryLoaded()) {
             AudioBridge.nativeSetCrossfadeSeconds(loadCrossfadeSeconds(applicationContext).toDouble())
             AudioBridge.nativeSetReplayGainMode(loadReplayGainMode(applicationContext))
@@ -7542,12 +7927,12 @@ class AuraPlaybackService : Service() {
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener(audioFocusListener, handler)
             .build()
-        mediaSession = MediaSession(this, "AuraPlayback").apply {
+        mediaSession = MediaSessionCompat(this, "AuraPlayback").apply {
             setFlags(
-                MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
-                    MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+                MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
+                    MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
             )
-            setCallback(object : MediaSession.Callback() {
+            setCallback(object : MediaSessionCompat.Callback() {
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     @Suppress("DEPRECATION")
                     val event = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
@@ -7593,10 +7978,177 @@ class AuraPlaybackService : Service() {
                     } catch (_: Exception) {
                     }
                 }
+
+                override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
+                    if (mediaId.isNullOrBlank()) return
+                    ContextCompat.startForegroundService(
+                        applicationContext,
+                        Intent(applicationContext, AuraPlaybackService::class.java).apply {
+                            action = ACTION_BROWSER_PLAY
+                            putExtra(EXTRA_BROWSER_MEDIA_ID, mediaId)
+                        }
+                    )
+                }
             })
             isActive = true
         }
+        setSessionToken(mediaSession!!.sessionToken)
         handler.post(pollRunnable)
+    }
+
+    override fun onGetRoot(
+        clientPackageName: String,
+        clientUid: Int,
+        rootHints: Bundle?
+    ): BrowserRoot = BrowserRoot(BROWSER_ROOT_ID, null)
+
+    override fun onLoadChildren(
+        parentId: String,
+        result: Result<MutableList<MediaBrowserCompat.MediaItem>>
+    ) {
+        try {
+            result.sendResult(loadBrowserChildren(parentId).toMutableList())
+        } catch (error: Exception) {
+            android.util.Log.e("AuraAuto", "No se pudo cargar el contenido multimedia: $parentId", error)
+            result.sendError(Bundle().apply { putString("error", error.message ?: "Error de biblioteca") })
+        }
+    }
+
+    private fun loadBrowserChildren(parentId: String): List<MediaBrowserCompat.MediaItem> {
+        val tracks = BackgroundLibraryManager.tracks.value
+        val tracksByUri = tracks.associateBy { it.uri.toString() }
+        return when {
+            parentId == BROWSER_ROOT_ID -> listOf(
+                browsableItem(BROWSER_SONGS_ID, "Todas las canciones", "Biblioteca completa"),
+                browsableItem(BROWSER_ALBUMS_ID, "Álbumes", "Álbumes de la biblioteca"),
+                browsableItem(BROWSER_PLAYLISTS_ID, "Playlists", "Tus listas de reproducción"),
+                browsableItem(BROWSER_FAVORITES_ID, "Favoritos", "Canciones favoritas")
+            )
+            parentId == BROWSER_SONGS_ID -> tracks.map(::playableTrackItem)
+            parentId == BROWSER_ALBUMS_ID -> tracks
+                .groupBy { it.album.ifBlank { "Álbum desconocido" } }
+                .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+                .map { (album, albumTracks) ->
+                    browsableItem(
+                        albumBrowserId(album),
+                        album,
+                        "${albumTracks.size} canciones",
+                        albumTracks.firstOrNull()?.artwork
+                    )
+                }
+            parentId == BROWSER_PLAYLISTS_ID -> loadUserPlaylists(applicationContext)
+                .map { playlist ->
+                    browsableItem(
+                        playlistBrowserId(playlist.id),
+                        playlist.name,
+                        "${playlist.trackUris.size} canciones"
+                    )
+                }
+            parentId == BROWSER_FAVORITES_ID -> {
+                val favorites = loadFavoriteUris(applicationContext)
+                tracks.filter { it.uri.toString() in favorites }.map(::playableTrackItem)
+            }
+            parentId.startsWith(BROWSER_ALBUM_PREFIX) -> {
+                val album = Uri.decode(parentId.removePrefix(BROWSER_ALBUM_PREFIX))
+                tracks.filter {
+                    it.album.ifBlank { "Álbum desconocido" }.equals(album, ignoreCase = true)
+                }.map(::playableTrackItem)
+            }
+            parentId.startsWith(BROWSER_PLAYLIST_PREFIX) -> {
+                val playlistId = Uri.decode(parentId.removePrefix(BROWSER_PLAYLIST_PREFIX))
+                val playlist = loadUserPlaylists(applicationContext).firstOrNull { it.id == playlistId }
+                playlist?.trackUris.orEmpty().mapNotNull(tracksByUri::get).map(::playableTrackItem)
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun browsableItem(
+        mediaId: String,
+        title: String,
+        subtitle: String,
+        artwork: ImageBitmap? = null
+    ): MediaBrowserCompat.MediaItem {
+        val description = MediaDescriptionCompat.Builder()
+            .setMediaId(mediaId)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .apply { artwork?.let { setIconBitmap(it.asAndroidBitmap()) } }
+            .build()
+        return MediaBrowserCompat.MediaItem(
+            description,
+            MediaBrowserCompat.MediaItem.FLAG_BROWSABLE
+        )
+    }
+
+    private fun playableTrackItem(track: LibraryTrack): MediaBrowserCompat.MediaItem {
+        val subtitle = listOf(track.artist, track.album)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+        val description = MediaDescriptionCompat.Builder()
+            .setMediaId(trackBrowserId(track.uri.toString()))
+            .setTitle(track.title.ifBlank { track.fileName })
+            .setSubtitle(subtitle)
+            .apply { track.artwork?.let { setIconBitmap(it.asAndroidBitmap()) } }
+            .build()
+        return MediaBrowserCompat.MediaItem(
+            description,
+            MediaBrowserCompat.MediaItem.FLAG_PLAYABLE
+        )
+    }
+
+    private fun playFromBrowser(mediaId: String?) {
+        if (mediaId.isNullOrBlank()) return
+        val tracks = BackgroundLibraryManager.tracks.value
+        val byUri = tracks.associateBy { it.uri.toString() }
+        val selected = when {
+            mediaId == BROWSER_SONGS_ID -> tracks
+            mediaId == BROWSER_FAVORITES_ID -> {
+                val favorites = loadFavoriteUris(applicationContext)
+                tracks.filter { it.uri.toString() in favorites }
+            }
+            mediaId.startsWith(BROWSER_ALBUM_PREFIX) -> {
+                val album = Uri.decode(mediaId.removePrefix(BROWSER_ALBUM_PREFIX))
+                tracks.filter {
+                    it.album.ifBlank { "Álbum desconocido" }.equals(album, ignoreCase = true)
+                }
+            }
+            mediaId.startsWith(BROWSER_PLAYLIST_PREFIX) -> {
+                val playlistId = Uri.decode(mediaId.removePrefix(BROWSER_PLAYLIST_PREFIX))
+                val playlist = loadUserPlaylists(applicationContext).firstOrNull { it.id == playlistId }
+                playlist?.trackUris.orEmpty().mapNotNull(byUri::get)
+            }
+            mediaId.startsWith(BROWSER_TRACK_PREFIX) -> {
+                val uri = Uri.decode(mediaId.removePrefix(BROWSER_TRACK_PREFIX))
+                listOfNotNull(byUri[uri])
+            }
+            else -> emptyList()
+        }
+        if (selected.isEmpty()) {
+            android.util.Log.w("AuraAuto", "No hay pistas disponibles para reproducir: $mediaId")
+            return
+        }
+        PlaybackStateHolder.queueUris = selected.map { it.uri.toString() }
+        PlaybackStateHolder.index = -1
+        PlaybackStateHolder.repeatMode = 0
+        PlaybackStateHolder.shuffle = false
+        savePlaybackState(applicationContext)
+        lastAdvanceMs = 0L
+        advanceTrack(1, requestedIndex = 0)
+    }
+
+    private fun notifyBrowserChildren() {
+        notifyChildrenChanged(BROWSER_ROOT_ID)
+        notifyChildrenChanged(BROWSER_SONGS_ID)
+        notifyChildrenChanged(BROWSER_ALBUMS_ID)
+        notifyChildrenChanged(BROWSER_PLAYLISTS_ID)
+        notifyChildrenChanged(BROWSER_FAVORITES_ID)
+        BackgroundLibraryManager.tracks.value
+            .map { it.album.ifBlank { "Álbum desconocido" } }
+            .distinct()
+            .forEach { notifyChildrenChanged(albumBrowserId(it)) }
+        loadUserPlaylists(applicationContext)
+            .forEach { notifyChildrenChanged(playlistBrowserId(it.id)) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -7615,6 +8167,7 @@ class AuraPlaybackService : Service() {
                 ACTION_NEXT -> handleNextCommand()
                 ACTION_PREVIOUS -> handlePreviousCommand()
                 ACTION_SEEK -> handleSeekCommand(intent?.getFloatExtra(EXTRA_SEEK_FRACTION, -1f) ?: -1f)
+                ACTION_BROWSER_PLAY -> playFromBrowser(intent?.getStringExtra(EXTRA_BROWSER_MEDIA_ID))
                 else -> Unit
             }
             if (PlaybackStateHolder.wasPlaying) requestPlaybackAudioFocus()
@@ -7643,6 +8196,8 @@ class AuraPlaybackService : Service() {
         handler.removeCallbacks(pollRunnable)
         headsetTapRunnable?.let(handler::removeCallbacks)
         focusRampRunnable?.let(handler::removeCallbacks)
+        libraryUpdatesJob?.cancel()
+        libraryScope.cancel()
         unregisterReceiver(becomingNoisyReceiver)
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
@@ -7652,6 +8207,7 @@ class AuraPlaybackService : Service() {
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
+        if (serviceInstance === this) serviceInstance = null
         AuraPlaybackService.isRunning = false
         super.onDestroy()
     }
@@ -7867,10 +8423,15 @@ class AuraPlaybackService : Service() {
                 track?.uri?.toString()?.let(::recordPlayedTrack)
                 PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
                 AudioBridge.nativeSetCurrentQueueIndex(idx)
+                applyPlaybackOutputGain()
                 preloadNextFromPlaybackState(appContext)
                 try {
                     AudioBridge.nativePlay()
                 } catch (_: Throwable) {
+                }
+                val queueTracks = uris.mapNotNull(byUri::get)
+                handler.post {
+                    PlaybackCommandBus.onExternalQueueChanged?.invoke(queueTracks)
                 }
             } else {
                 PlaybackStateHolder.wasPlaying = false
@@ -7884,6 +8445,7 @@ class AuraPlaybackService : Service() {
                     null
                 } ?: "No se pudo abrir o decodificar la siguiente pista."
                 handler.post {
+                    PlaybackCommandBus.onPause?.invoke()
                     android.widget.Toast.makeText(
                         applicationContext,
                         "No se pudo cambiar de pista: ${detail.take(180)}",
@@ -7997,17 +8559,19 @@ class AuraPlaybackService : Service() {
 
     private fun updateSessionState(playing: Boolean, positionSeconds: Double, durationSeconds: Double) {
         val session = mediaSession ?: return
-        val state = PlaybackState.Builder()
+        val state = PlaybackStateCompat.Builder()
             .setActions(
-                PlaybackState.ACTION_PLAY or
-                    PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or
-                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackState.ACTION_SEEK_TO
+                PlaybackStateCompat.ACTION_PLAY or
+                    PlaybackStateCompat.ACTION_PAUSE or
+                    PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                    PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                    PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackStateCompat.ACTION_SEEK_TO or
+                    PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
+                    PlaybackStateCompat.ACTION_PREPARE_FROM_MEDIA_ID
             )
             .setState(
-                if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
                 (positionSeconds * 1000).toLong(),
                 if (playing) 1f else 0f
             )
@@ -8171,17 +8735,24 @@ class AuraPlaybackService : Service() {
         val assets = currentNotificationInfo()
         refreshCompactWidget(assets, playing)
         val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
-        val key = "${uri ?: "-"}|$playing"
+        val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
+        val key = "${uri ?: "-"}|$playing|${assets.title}|${assets.artist}"
         if (key == lastNotifKey) return
         lastNotifKey = key
-        val busMeta = PlaybackCommandBus.metadataProvider?.invoke()
         val durationMs = busMeta?.durationMs?.takeIf { it > 0 } ?: (dur * 1000).toLong()
         session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, assets.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, assets.artist)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-                .apply { assets.artwork?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+            MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, uri.orEmpty())
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, assets.title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, assets.artist)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentTrack()?.album.orEmpty())
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+                .apply {
+                    assets.artwork?.let {
+                        putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
+                        putBitmap(MediaMetadataCompat.METADATA_KEY_ART, it)
+                    }
+                }
                 .build()
         )
         try {
@@ -8258,7 +8829,9 @@ class AuraPlaybackService : Service() {
             builder.addAction(android.R.drawable.ic_media_next, "Next", nextPi)
             builder.setStyle(
                 Notification.MediaStyle()
-                    .setMediaSession(mediaSession?.sessionToken)
+                    .setMediaSession(
+                        mediaSession?.sessionToken?.token as? android.media.session.MediaSession.Token
+                    )
                     .setShowActionsInCompactView(0, 1, 2)
             )
         } else {
@@ -8355,11 +8928,24 @@ class AuraPlaybackService : Service() {
 
     companion object {
         @Volatile
+        private var serviceInstance: AuraPlaybackService? = null
+
+        @Volatile
         var isRunning: Boolean = false
             private set
 
         private const val CHANNEL_ID = "aura_playback"
         private const val NOTIF_ID = 1001
+        private const val ACTION_BROWSER_PLAY = "com.aura.ultraplayer.action.BROWSER_PLAY"
+        private const val EXTRA_BROWSER_MEDIA_ID = "browser_media_id"
+        private const val BROWSER_ROOT_ID = "root"
+        private const val BROWSER_SONGS_ID = "songs"
+        private const val BROWSER_ALBUMS_ID = "albums"
+        private const val BROWSER_PLAYLISTS_ID = "playlists"
+        private const val BROWSER_FAVORITES_ID = "favorites"
+        private const val BROWSER_ALBUM_PREFIX = "album:"
+        private const val BROWSER_PLAYLIST_PREFIX = "playlist:"
+        private const val BROWSER_TRACK_PREFIX = "track:"
         const val ACTION_TOGGLE = "com.aura.ultraplayer.action.TOGGLE"
         const val ACTION_NEXT = "com.aura.ultraplayer.action.NEXT"
         private const val ACTION_PREVIOUS = "com.aura.ultraplayer.action.PREVIOUS"
@@ -8367,6 +8953,16 @@ class AuraPlaybackService : Service() {
         private const val ACTION_REFRESH = "com.aura.ultraplayer.action.REFRESH"
         private const val EXTRA_SEEK_FRACTION = "seek_fraction"
         private const val HEADSET_MULTI_TAP_TIMEOUT_MS = 380L
+
+        private fun albumBrowserId(album: String) = "$BROWSER_ALBUM_PREFIX${Uri.encode(album)}"
+        private fun playlistBrowserId(id: String) = "$BROWSER_PLAYLIST_PREFIX${Uri.encode(id)}"
+        private fun trackBrowserId(uri: String) = "$BROWSER_TRACK_PREFIX${Uri.encode(uri)}"
+
+        fun notifyBrowserLibraryChanged() {
+            serviceInstance?.let { service ->
+                service.handler.post { service.notifyBrowserChildren() }
+            }
+        }
 
         private val seekZoneIds = intArrayOf(
             R.id.seek_zone_0,
