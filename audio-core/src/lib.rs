@@ -31,6 +31,80 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetCrossfadeS
     }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetPlaybackSpeed(
+    _env: JNIEnv,
+    _class: JClass,
+    speed: jdouble,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.set_playback_speed(speed);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetPitchPreservation(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    let Ok(ctrl) = get_controller().lock() else {
+        return;
+    };
+    let enabled = enabled != JNI_FALSE;
+    if ctrl.state.preserves_pitch() == enabled {
+        return;
+    }
+    let position = ctrl.state.position_seconds(ctrl.active_sample_rate);
+    match ctrl.state.player.lock() {
+        Ok(mut player) => {
+            if let Some(player) = player.as_mut() {
+                player.seek_to_seconds(position);
+            }
+            ctrl.state.set_preserve_pitch(enabled);
+            ctrl.state
+                .set_position_seconds(position, ctrl.active_sample_rate);
+        }
+        Err(error) => {
+            set_last_engine_error(format!(
+                "No se pudo actualizar el modo de pitch del reproductor: {error}"
+            ));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetLoopPoints(
+    _env: JNIEnv,
+    _class: JClass,
+    start_seconds: jdouble,
+    end_seconds: jdouble,
+) -> jboolean {
+    match get_controller().lock() {
+        Ok(ctrl) => {
+            if ctrl.state.set_loop_points(start_seconds, end_seconds) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }
+        Err(error) => {
+            set_last_engine_error(format!("No se pudo activar el bucle A–B: {error}"));
+            JNI_FALSE
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeClearLoopPoints(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.clear_loop_points();
+    }
+}
+
 static CONTROLLER: OnceLock<Mutex<AudioEngineController>> = OnceLock::new();
 
 fn get_controller() -> &'static Mutex<AudioEngineController> {

@@ -1843,6 +1843,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var stereoBalance by remember { mutableFloatStateOf(loadStereoBalance(context)) }
     var replayGainMode by remember { mutableIntStateOf(loadReplayGainMode(context)) }
     var crossfadeSeconds by remember { mutableFloatStateOf(loadCrossfadeSeconds(context)) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var preservePitch by remember { mutableStateOf(true) }
+    var loopStartSeconds by remember { mutableStateOf<Double?>(null) }
+    var loopEndSeconds by remember { mutableStateOf<Double?>(null) }
     var sleepTimerDeadlineMs by remember { mutableLongStateOf(PlaybackStateHolder.sleepTimerDeadlineMs) }
     var sleepTimerEndOfTrack by remember { mutableStateOf(PlaybackStateHolder.sleepTimerEndOfTrack) }
     var lyricsDocument by remember { mutableStateOf<LyricsDocument?>(null) }
@@ -1898,9 +1902,29 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
     }
 
+    LaunchedEffect(coreReady, playbackSpeed) {
+        if (coreReady && AudioBridge.isNativeLibraryLoaded()) {
+            AudioBridge.nativeSetPlaybackSpeed(playbackSpeed.toDouble())
+        }
+    }
+
+    LaunchedEffect(coreReady, preservePitch) {
+        if (coreReady && AudioBridge.isNativeLibraryLoaded()) {
+            AudioBridge.nativeSetPitchPreservation(preservePitch)
+        }
+    }
+
     LaunchedEffect(crossfadeSeconds) {
         if (AudioBridge.isNativeLibraryLoaded()) {
             AudioBridge.nativeSetCrossfadeSeconds(crossfadeSeconds.toDouble())
+        }
+    }
+
+    LaunchedEffect(currentTrack?.uri) {
+        loopStartSeconds = null
+        loopEndSeconds = null
+        if (AudioBridge.isNativeLibraryLoaded()) {
+            AudioBridge.nativeClearLoopPoints()
         }
     }
 
@@ -2925,6 +2949,45 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onToggleFavorite = {
                             currentTrack?.uri?.toString()?.let { toggleFavorite(it) }
                         },
+                        playbackSpeed = playbackSpeed,
+                        preservePitch = preservePitch,
+                        loopStartSeconds = loopStartSeconds,
+                        loopEndSeconds = loopEndSeconds,
+                        onPlaybackSpeedChange = { playbackSpeed = it },
+                        onPreservePitchChange = { preservePitch = it },
+                        onMarkLoopStart = {
+                            val position = AudioBridge.nativeGetPositionSeconds()
+                                .coerceIn(0.0, durationSeconds.takeIf { it > 0.0 } ?: Double.MAX_VALUE)
+                            loopStartSeconds = position
+                            loopEndSeconds = null
+                            AudioBridge.nativeClearLoopPoints()
+                        },
+                        onMarkLoopEnd = {
+                            val start = loopStartSeconds
+                            val end = AudioBridge.nativeGetPositionSeconds()
+                            if (start == null || end <= start + 0.05 ||
+                                (durationSeconds > 0.0 && end > durationSeconds)
+                            ) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Marca A y luego B en un punto posterior.",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            } else if (AudioBridge.nativeSetLoopPoints(start, end)) {
+                                loopEndSeconds = end
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "No se pudo activar el bucle A–B.",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onClearLoop = {
+                            AudioBridge.nativeClearLoopPoints()
+                            loopStartSeconds = null
+                            loopEndSeconds = null
+                        },
                         progress = progress,
                         elapsedSeconds = elapsedSeconds,
                         durationSeconds = durationSeconds,
@@ -3323,6 +3386,127 @@ private fun ThreeDotsMenuButton(onClick: () -> Unit) {
 }
 
 @Composable
+private fun PlaybackSpeedAndLoopPanel(
+    speed: Float,
+    preservePitch: Boolean,
+    loopStartSeconds: Double?,
+    loopEndSeconds: Double?,
+    onSpeedChange: (Float) -> Unit,
+    onPreservePitchChange: (Boolean) -> Unit,
+    onMarkLoopStart: () -> Unit,
+    onMarkLoopEnd: () -> Unit,
+    onClearLoop: () -> Unit
+) {
+    fun formatTime(seconds: Double?): String {
+        if (seconds == null || !seconds.isFinite()) return "--:--"
+        val total = seconds.toInt().coerceAtLeast(0)
+        return "%02d:%02d".format(total / 60, total % 60)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Velocidad",
+                color = TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = String.format(Locale.US, "%.1fx", speed),
+                color = SoftAccent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Slider(
+            value = speed,
+            onValueChange = onSpeedChange,
+            valueRange = 0.5f..2f,
+            steps = 14,
+            colors = SliderDefaults.colors(
+                thumbColor = TextPrimary,
+                activeTrackColor = SoftAccent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+            )
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (preservePitch) "Preservar tono" else "Pitch vinculado",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = preservePitch,
+                onCheckedChange = onPreservePitchChange
+            )
+        }
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(SubtleBorder)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Bucle A–B  ${formatTime(loopStartSeconds)} → ${formatTime(loopEndSeconds)}",
+                color = if (loopEndSeconds != null) SoftAccent else TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = onMarkLoopStart,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Text("Marcar A", fontSize = 11.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onMarkLoopEnd,
+                enabled = loopStartSeconds != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Text("Marcar B", fontSize = 11.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onClearLoop,
+                enabled = loopStartSeconds != null || loopEndSeconds != null,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Text("Quitar", fontSize = 11.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExpandedNowPlayingScreen(
     coreReady: Boolean,
     precisionBits: Int,
@@ -3338,6 +3522,15 @@ private fun ExpandedNowPlayingScreen(
     repeatMode: Int,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
+    playbackSpeed: Float,
+    preservePitch: Boolean,
+    loopStartSeconds: Double?,
+    loopEndSeconds: Double?,
+    onPlaybackSpeedChange: (Float) -> Unit,
+    onPreservePitchChange: (Boolean) -> Unit,
+    onMarkLoopStart: () -> Unit,
+    onMarkLoopEnd: () -> Unit,
+    onClearLoop: () -> Unit,
     progress: Float,
     elapsedSeconds: Double,
     durationSeconds: Double,
@@ -3366,6 +3559,7 @@ private fun ExpandedNowPlayingScreen(
     var showQueue by remember { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
+    var showPlaybackTools by remember { mutableStateOf(false) }
     val activeCueIndex = activeLyricIndex(lyrics, currentLyricTimeMs)
     val activeLyric = lyrics?.cues?.getOrNull(activeCueIndex)?.text
         ?: lyrics?.unsyncedText?.lineSequence()?.firstOrNull()
@@ -3413,6 +3607,22 @@ private fun ExpandedNowPlayingScreen(
                 textAlign = TextAlign.Center
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                CleanTouchBox(size = 36.dp, onClick = { showPlaybackTools = true }) {
+                    Text(
+                        text = String.format(Locale.US, "%.1fx", playbackSpeed),
+                        color = SoftAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                CleanTouchBox(size = 36.dp, onClick = { showPlaybackTools = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Repeat,
+                        contentDescription = "Velocidad y bucle A–B",
+                        tint = if (loopEndSeconds != null) SoftAccent else TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 CleanTouchBox(size = 36.dp, onClick = onToggleFavorite) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
@@ -3522,7 +3732,11 @@ private fun ExpandedNowPlayingScreen(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = audioOutputInfo,
+                text = if (loopEndSeconds != null) {
+                    "Bucle A–B activo · $audioOutputInfo"
+                } else {
+                    audioOutputInfo
+                },
                 color = TextSecondary,
                 fontSize = 11.sp,
                 maxLines = 3,
@@ -3610,6 +3824,30 @@ private fun ExpandedNowPlayingScreen(
                     lyrics = lyrics,
                     activeIndex = activeCueIndex,
                     onDismiss = { showLyrics = false }
+                )
+            }
+            if (showPlaybackTools) {
+                AlertDialog(
+                    onDismissRequest = { showPlaybackTools = false },
+                    title = { Text("Velocidad y bucle A–B") },
+                    text = {
+                        PlaybackSpeedAndLoopPanel(
+                            speed = playbackSpeed,
+                            preservePitch = preservePitch,
+                            loopStartSeconds = loopStartSeconds,
+                            loopEndSeconds = loopEndSeconds,
+                            onSpeedChange = onPlaybackSpeedChange,
+                            onPreservePitchChange = onPreservePitchChange,
+                            onMarkLoopStart = onMarkLoopStart,
+                            onMarkLoopEnd = onMarkLoopEnd,
+                            onClearLoop = onClearLoop
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showPlaybackTools = false }) {
+                            Text("Cerrar")
+                        }
+                    }
                 )
             }
         }

@@ -76,6 +76,18 @@ object AudioBridge {
     external fun nativeSeekToSeconds(seconds: Double)
 
     @JvmStatic
+    external fun nativeSetPlaybackSpeed(speed: Double)
+
+    @JvmStatic
+    external fun nativeSetPitchPreservation(enabled: Boolean)
+
+    @JvmStatic
+    external fun nativeSetLoopPoints(startSeconds: Double, endSeconds: Double): Boolean
+
+    @JvmStatic
+    external fun nativeClearLoopPoints()
+
+    @JvmStatic
     external fun nativeGetPositionSeconds(): Double
 
     @JvmStatic
