@@ -2,14 +2,14 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapRb};
-use symphonia::core::audio::{AudioBuffer, AudioBufferRef, Signal};
+use symphonia::core::audio::{AudioBuffer, AudioBufferRef, Channels, Signal};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::conv::FromSample;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -27,6 +27,7 @@ const NO_SEEK_SENTINEL: u64 = u64::MAX;
 pub struct TrackInfo {
     pub sample_rate: u32,
     pub channels: usize,
+    pub channel_order: Vec<u32>,
     pub duration_seconds: f64,
     pub bits_per_sample: u32,
     pub codec_name: String,
@@ -36,6 +37,8 @@ pub struct SymphoniaRingPlayer {
     consumer: HeapCons<f64>,
     stop_flag: Arc<AtomicBool>,
     seek_target_bits: Arc<AtomicU64>,
+    decoder_eof: Arc<AtomicBool>,
+    decoder_error: Arc<Mutex<Option<String>>>,
     worker: Option<JoinHandle<()>>,
     pub track_info: TrackInfo,
 }
@@ -79,6 +82,20 @@ impl SymphoniaRingPlayer {
             .map(|c| c.count())
             .unwrap_or(2)
             .max(1);
+        let channel_mask = track
+            .codec_params
+            .channels
+            .map(|channels| channels.bits())
+            .unwrap_or(0);
+        let mut channel_order: Vec<u32> = (0..u32::BITS)
+            .filter_map(|bit| {
+                let channel = 1u32 << bit;
+                (channel_mask & channel != 0).then_some(channel)
+            })
+            .collect();
+        if channel_order.len() != channels {
+            channel_order.clear();
+        }
 
         let duration_seconds = match (track.codec_params.n_frames, track.codec_params.time_base) {
             (Some(frames), Some(tb)) => {
@@ -131,14 +148,19 @@ impl SymphoniaRingPlayer {
         let (mut producer, consumer) = Split::split(rb);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let seek_target_bits = Arc::new(AtomicU64::new(NO_SEEK_SENTINEL));
+        let decoder_eof = Arc::new(AtomicBool::new(false));
+        let decoder_error = Arc::new(Mutex::new(None));
 
         let thread_stop = Arc::clone(&stop_flag);
         let thread_seek = Arc::clone(&seek_target_bits);
+        let thread_eof = Arc::clone(&decoder_eof);
+        let thread_error = Arc::clone(&decoder_error);
 
         let worker = thread::spawn(move || {
             let mut interleaved_f64: Vec<f64> = Vec::with_capacity(8192);
             let fade_frames = ((sample_rate as f64) * 0.01).round() as usize;
             let mut fade_applied: usize = 0;
+            let mut consecutive_decode_errors = 0;
 
             while !thread_stop.load(Ordering::Relaxed) {
                 let req_bits = thread_seek.swap(NO_SEEK_SENTINEL, Ordering::AcqRel);
@@ -148,18 +170,31 @@ impl SymphoniaRingPlayer {
                     let frac = target_secs.fract();
                     let seek_time = Time::new(secs_whole, frac);
 
-                    if format_reader
+                    match format_reader
                         .seek(
                             SeekMode::Accurate,
                             SeekTo::Time {
                                 time: seek_time,
                                 track_id: Some(track_id),
                             },
-                        )
-                        .is_ok()
-                    {
-                        decoder.reset();
-                        fade_applied = 0;
+                        ) {
+                        Ok(_) => {
+                            decoder.reset();
+                            fade_applied = 0;
+                            consecutive_decode_errors = 0;
+                            thread_eof.store(false, Ordering::Release);
+                            if let Ok(mut error) = thread_error.lock() {
+                                *error = None;
+                            }
+                        }
+                        Err(error) => {
+                            report_decode_error(
+                                &thread_error,
+                                &thread_eof,
+                                format!("Error buscando en la pista: {error}"),
+                            );
+                            break;
+                        }
                     }
                 }
 
@@ -168,6 +203,7 @@ impl SymphoniaRingPlayer {
                     Err(SymphoniaError::IoError(ref err))
                         if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                     {
+                        thread_eof.store(true, Ordering::Release);
                         thread::sleep(Duration::from_millis(100));
                         continue;
                     }
@@ -175,9 +211,13 @@ impl SymphoniaRingPlayer {
                         decoder.reset();
                         continue;
                     }
-                    Err(_) => {
-                        thread::sleep(Duration::from_millis(20));
-                        continue;
+                    Err(error) => {
+                        report_decode_error(
+                            &thread_error,
+                            &thread_eof,
+                            format!("Error leyendo la pista: {error}"),
+                        );
+                        break;
                     }
                 };
 
@@ -186,10 +226,30 @@ impl SymphoniaRingPlayer {
                 }
 
                 let decoded = match decoder.decode(&packet) {
-                    Ok(buf) => buf,
-                    Err(SymphoniaError::DecodeError(_)) => continue,
-                    Err(SymphoniaError::IoError(_)) => continue,
-                    Err(_) => continue,
+                    Ok(buf) => {
+                        consecutive_decode_errors = 0;
+                        buf
+                    }
+                    Err(SymphoniaError::DecodeError(error)) => {
+                        consecutive_decode_errors += 1;
+                        if consecutive_decode_errors >= 8 {
+                            report_decode_error(
+                                &thread_error,
+                                &thread_eof,
+                                format!("No se pudo decodificar la pista: {error}"),
+                            );
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        report_decode_error(
+                            &thread_error,
+                            &thread_eof,
+                            format!("Error decodificando la pista: {error}"),
+                        );
+                        break;
+                    }
                 };
 
                 interleaved_f64.clear();
@@ -229,10 +289,13 @@ impl SymphoniaRingPlayer {
             consumer,
             stop_flag,
             seek_target_bits,
+            decoder_eof,
+            decoder_error,
             worker: Some(worker),
             track_info: TrackInfo {
                 sample_rate,
                 channels,
+                channel_order,
                 duration_seconds,
                 bits_per_sample,
                 codec_name,
@@ -244,6 +307,7 @@ impl SymphoniaRingPlayer {
     pub fn seek_to_seconds(&mut self, seconds: f64) {
         self.seek_target_bits
             .store(seconds.max(0.0).to_bits(), Ordering::Release);
+        self.decoder_eof.store(false, Ordering::Release);
         let available = self.consumer.occupied_len();
         if available > 0 {
             self.consumer.skip(available);
@@ -254,6 +318,25 @@ impl SymphoniaRingPlayer {
     pub fn pop_samples(&mut self, out: &mut [f64]) -> usize {
         self.consumer.pop_slice(out)
     }
+
+    pub fn is_drained(&self) -> bool {
+        self.decoder_eof.load(Ordering::Acquire) && self.consumer.occupied_len() == 0
+    }
+
+    pub fn decoder_error(&self) -> Option<String> {
+        self.decoder_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone())
+    }
+}
+
+fn report_decode_error(error_slot: &Mutex<Option<String>>, eof: &AtomicBool, message: String) {
+    log::error!("Aura decoder: {message}");
+    if let Ok(mut error) = error_slot.lock() {
+        *error = Some(message);
+    }
+    eof.store(true, Ordering::Release);
 }
 
 impl Drop for SymphoniaRingPlayer {

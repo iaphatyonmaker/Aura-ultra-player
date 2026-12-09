@@ -48,6 +48,9 @@ object AudioBridge {
     external fun nativeGetDurationSeconds(): Double
 
     @JvmStatic
+    external fun nativeIsTrackFinished(): Boolean
+
+    @JvmStatic
     external fun nativeGetSampleRate(): Int
 
     @JvmStatic

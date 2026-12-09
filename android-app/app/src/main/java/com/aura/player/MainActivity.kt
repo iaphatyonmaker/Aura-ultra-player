@@ -607,6 +607,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
     var isUserScrubbing by remember { mutableStateOf(false) }
+    var finishedTrackHandled by remember { mutableStateOf(false) }
 
     var allowedFolders by remember { mutableStateOf(loadSavedFolderUris(context)) }
     var allowExternalStorage by remember { mutableStateOf(loadAllowExternalStorage(context)) }
@@ -830,6 +831,18 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     setPlaybackPlaying(true)
                 } else {
                     clearPlaybackTrace(appContext)
+                    val detail = try {
+                        AudioBridge.nativeGetLastError().takeIf { it.isNotBlank() }
+                    } catch (_: Throwable) {
+                        null
+                    } ?: "No se pudo abrir o decodificar el archivo."
+                    Handler(Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(
+                            appContext,
+                            "No se pudo reproducir $trackName: ${detail.take(180)}",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
                     durationSeconds = 0.0
                     sampleRateHz = 0
                     trackFormat = "LOSSLESS"
@@ -880,26 +893,47 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             if (realDur > 0.0) {
                 PlaybackStateHolder.duration = realDur
             }
-            if (durationSeconds > 0.0) {
-                progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
-                if (realPos >= durationSeconds - 0.05 && queue.isNotEmpty()) {
-                    when (repeatMode) {
-                        2 -> {
-                            AudioBridge.nativeSeekToSeconds(0.0)
-                            elapsedSeconds = 0.0
-                            progress = 0f
-                        }
-                        1 -> playFromQueue(queue, (currentIndex + 1) % queue.size)
-                        else -> {
-                            if (currentIndex < queue.lastIndex) {
-                                playFromQueue(queue, currentIndex + 1)
-                            } else {
-                                setPlaybackPlaying(false)
-                                AuraPlaybackService.stop(context)
-                            }
+            val trackFinished = AudioBridge.nativeIsTrackFinished()
+            if (!trackFinished) {
+                finishedTrackHandled = false
+            } else if (!finishedTrackHandled) {
+                finishedTrackHandled = true
+                val decodeError = AudioBridge.nativeGetLastError()
+                if (decodeError.isNotBlank()) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Error de reproducción: ${decodeError.take(180)}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    setPlaybackPlaying(false)
+                    AuraPlaybackService.stop(context)
+                    continue
+                }
+                when (repeatMode) {
+                    2 -> {
+                        AudioBridge.nativeSeekToSeconds(0.0)
+                        elapsedSeconds = 0.0
+                        progress = 0f
+                    }
+                    1 -> if (queue.isNotEmpty()) {
+                        playFromQueue(queue, (currentIndex + 1) % queue.size)
+                    } else {
+                        setPlaybackPlaying(false)
+                        AuraPlaybackService.stop(context)
+                    }
+                    else -> {
+                        if (currentIndex < queue.lastIndex) {
+                            playFromQueue(queue, currentIndex + 1)
+                        } else {
+                            setPlaybackPlaying(false)
+                            AuraPlaybackService.stop(context)
                         }
                     }
                 }
+                continue
+            }
+            if (durationSeconds > 0.0) {
+                progress = (realPos / durationSeconds).toFloat().coerceIn(0f, 1f)
             } else {
                 progress = ((realPos % 240.0) / 240.0).toFloat().coerceIn(0f, 1f)
             }
@@ -3298,6 +3332,8 @@ class AuraPlaybackService : Service() {
     private var mediaSession: MediaSession? = null
     private var lastStateSaveMs = 0L
     private var lastAdvanceMs = 0L
+    @Volatile
+    private var advanceInProgress = false
     private var lastKnownUri: String? = null
     private var lastNotifKey: String? = null
     private var isForeground: Boolean = false
@@ -3428,7 +3464,8 @@ class AuraPlaybackService : Service() {
         if (fraction < 0f) return
         val dur = nativeDurationSeconds()
         if (dur <= 0.0) return
-        val target = (fraction.toDouble() * dur).coerceIn(0.0, dur - 0.05)
+        val target = (fraction.toDouble() * dur)
+            .coerceIn(0.0, (dur - 0.05).coerceAtLeast(0.0))
         try {
             AudioBridge.nativeSeekToSeconds(target)
         } catch (_: Throwable) {
@@ -3512,10 +3549,11 @@ class AuraPlaybackService : Service() {
     }
 
     private fun advanceTrack(delta: Int) {
-        if (System.currentTimeMillis() - lastAdvanceMs < 1500L) return
+        if (advanceInProgress || System.currentTimeMillis() - lastAdvanceMs < 1500L) return
         lastAdvanceMs = System.currentTimeMillis()
         val uris = PlaybackStateHolder.queueUris
         if (uris.isEmpty()) return
+        advanceInProgress = true
         var idx = PlaybackStateHolder.index + delta
         if (idx !in uris.indices) idx = 0
         val appContext = applicationContext
@@ -3541,11 +3579,25 @@ class AuraPlaybackService : Service() {
                     AudioBridge.nativePause()
                 } catch (_: Throwable) {
                 }
+                val detail = try {
+                    AudioBridge.nativeGetLastError().takeIf { it.isNotBlank() }
+                } catch (_: Throwable) {
+                    null
+                } ?: "No se pudo abrir o decodificar la siguiente pista."
+                handler.post {
+                    android.widget.Toast.makeText(
+                        applicationContext,
+                        "No se pudo cambiar de pista: ${detail.take(180)}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             savePlaybackState(appContext)
             handler.post { refreshNotification() }
         } catch (t: Throwable) {
             recordServiceError(appContext, t)
+        } finally {
+            advanceInProgress = false
         }
         }.start()
     }
@@ -3554,14 +3606,26 @@ class AuraPlaybackService : Service() {
         val playing = isCurrentlyPlaying()
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
-        if (dur > 0.0) {
-            PlaybackStateHolder.elapsed = pos
-            PlaybackStateHolder.duration = dur
-        }
-        if (playing && dur > 0.0 && pos >= dur - 0.05 &&
-            PlaybackCommandBus.onNext == null && PlaybackStateHolder.queueUris.isNotEmpty()
-        ) {
-            advanceTrack(1)
+        PlaybackStateHolder.elapsed = pos
+        PlaybackStateHolder.duration = dur
+        if (playing && AudioBridge.nativeIsTrackFinished() && PlaybackCommandBus.onNext == null) {
+            val decodeError = AudioBridge.nativeGetLastError()
+            if (decodeError.isNotBlank()) {
+                PlaybackStateHolder.wasPlaying = false
+                AudioBridge.nativePause()
+                android.widget.Toast.makeText(
+                    applicationContext,
+                    "Error de reproducción: ${decodeError.take(180)}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                refreshNotification()
+            } else if (PlaybackStateHolder.queueUris.isNotEmpty()) {
+                advanceTrack(1)
+            } else {
+                PlaybackStateHolder.wasPlaying = false
+                AudioBridge.nativePause()
+                refreshNotification()
+            }
         }
         val uri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
         if (uri != lastKnownUri) {

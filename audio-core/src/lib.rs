@@ -91,10 +91,19 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetLastError<
     env: JNIEnv<'local>,
     _class: JClass,
 ) -> JString<'local> {
-    let value = get_last_engine_error()
+    let engine_error = get_last_engine_error()
         .lock()
-        .map(|e| e.clone())
+        .map(|error| error.clone())
         .unwrap_or_default();
+    let decoder_error = get_controller().lock().ok().and_then(|ctrl| {
+        let player = ctrl.state.player.lock().ok()?;
+        player.as_ref().and_then(|player| player.decoder_error())
+    });
+    let value = if engine_error.is_empty() {
+        decoder_error.unwrap_or_default()
+    } else {
+        engine_error
+    };
     env.new_string(value).expect("new_string")
 }
 
@@ -208,6 +217,17 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativePlay(
     _class: JClass,
 ) {
     if let Ok(ctrl) = get_controller().lock() {
+        if ctrl.state.is_track_finished() {
+            if let Ok(mut guard) = ctrl.state.player.lock() {
+                if let Some(player) = guard.as_mut() {
+                    if player.decoder_error().is_some() {
+                        return;
+                    }
+                    player.seek_to_seconds(0.0);
+                    ctrl.state.set_position_seconds(0.0, ctrl.active_sample_rate);
+                }
+            }
+        }
         ctrl.state.is_playing.store(true, Ordering::Relaxed);
     }
 }
@@ -318,6 +338,22 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetDurationSe
         ctrl.track_duration_seconds
     } else {
         0.0
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeIsTrackFinished(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    if let Ok(ctrl) = get_controller().lock() {
+        if ctrl.state.is_track_finished() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    } else {
+        JNI_FALSE
     }
 }
 
