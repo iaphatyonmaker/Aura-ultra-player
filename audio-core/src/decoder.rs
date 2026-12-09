@@ -33,6 +33,192 @@ pub struct TrackInfo {
     pub codec_name: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct AudioFileInspection {
+    pub sample_rate: u32,
+    pub bits_per_sample: u32,
+    pub codec_name: String,
+    pub damaged: bool,
+    pub lossy_in_lossless_extension: bool,
+    pub padded_16_bit_high_res: bool,
+}
+
+pub fn inspect_file<P: AsRef<Path>>(path: P) -> Result<AudioFileInspection, String> {
+    const MAX_PRECISION_SAMPLES: usize = 262_144;
+    const MAX_CONSECUTIVE_DECODE_ERRORS: usize = 8;
+
+    let path_ref = path.as_ref();
+    let file = File::open(path_ref).map_err(|error| format!("Error abriendo archivo: {error}"))?;
+    let mut hint = Hint::new();
+    if let Some(ext) = path_ref.extension().and_then(|ext| ext.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+    let probed = get_probe()
+        .format(
+            &hint,
+            source,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|error| format!("Error al sondear contenedor: {error}"))?;
+    let mut format_reader = probed.format;
+    let track = format_reader
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| "No se encontró ninguna pista de audio válida".to_string())?;
+    let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+    let sample_rate = codec_params
+        .sample_rate
+        .ok_or_else(|| "Sample rate desconocido".to_string())?;
+    let bits_per_sample = codec_params.bits_per_sample.unwrap_or(0) as u32;
+    let codec = codec_params.codec;
+
+    let pcm_types = [
+        symphonia::core::codecs::CODEC_TYPE_PCM_S8,
+        symphonia::core::codecs::CODEC_TYPE_PCM_U8,
+        symphonia::core::codecs::CODEC_TYPE_PCM_S16LE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_S16BE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_S24LE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_S24BE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_S32LE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_S32BE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_F32LE,
+        symphonia::core::codecs::CODEC_TYPE_PCM_F64LE,
+    ];
+    let codec_name = if codec == symphonia::core::codecs::CODEC_TYPE_FLAC {
+        "FLAC"
+    } else if codec == symphonia::core::codecs::CODEC_TYPE_ALAC {
+        "ALAC"
+    } else if codec == symphonia::core::codecs::CODEC_TYPE_MP3 {
+        "MP3"
+    } else if codec == symphonia::core::codecs::CODEC_TYPE_AAC {
+        "AAC"
+    } else if codec == symphonia::core::codecs::CODEC_TYPE_VORBIS {
+        "VORBIS"
+    } else if codec == symphonia::core::codecs::CODEC_TYPE_OPUS {
+        "OPUS"
+    } else if pcm_types.contains(&codec) {
+        "PCM"
+    } else {
+        "AUDIO"
+    }
+    .to_string();
+    let mut decoder = get_codecs()
+        .make(&codec_params, &DecoderOptions::default())
+        .map_err(|error| format!("Formato no compatible: {error}"))?;
+
+    let mut damaged = false;
+    let mut decoded_packets = 0usize;
+    let mut decoded_frames = 0u64;
+    let mut consecutive_decode_errors = 0usize;
+    let mut precision_samples_seen = 0usize;
+    let mut precision_samples = 0usize;
+    let mut samples_aligned_to_16_bit = 0usize;
+    let mut decoded_samples = Vec::new();
+
+    loop {
+        let packet = match format_reader.next_packet() {
+            Ok(packet) => packet,
+            Err(SymphoniaError::IoError(ref error))
+                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(SymphoniaError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(error) => {
+                log::warn!("Aura scanner: error leyendo archivo de audio: {error}");
+                damaged = true;
+                break;
+            }
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => {
+                consecutive_decode_errors = 0;
+                decoded
+            }
+            Err(SymphoniaError::DecodeError(error)) => {
+                consecutive_decode_errors += 1;
+                if consecutive_decode_errors >= MAX_CONSECUTIVE_DECODE_ERRORS {
+                    log::warn!("Aura scanner: errores de decodificación consecutivos: {error}");
+                    damaged = true;
+                    break;
+                }
+                continue;
+            }
+            Err(error) => {
+                log::warn!("Aura scanner: error decodificando archivo de audio: {error}");
+                damaged = true;
+                break;
+            }
+        };
+
+        decoded_packets += 1;
+        decoded_frames = decoded_frames.saturating_add(decoded.frames() as u64);
+        if sample_rate >= 88_200
+            && bits_per_sample >= 24
+            && precision_samples_seen < MAX_PRECISION_SAMPLES
+        {
+            decoded_samples.clear();
+            append_audio_buffer_f64(&decoded, &mut decoded_samples);
+            for sample in decoded_samples
+                .iter()
+                .take(MAX_PRECISION_SAMPLES - precision_samples_seen)
+            {
+                precision_samples_seen += 1;
+                if sample.abs() < 0.001 {
+                    continue;
+                }
+                precision_samples += 1;
+                let scaled = *sample * 32_768.0;
+                if (scaled - scaled.round()).abs() <= 0.000_001 {
+                    samples_aligned_to_16_bit += 1;
+                }
+            }
+        }
+    }
+
+    if decoded_packets == 0 {
+        damaged = true;
+    }
+    if let Some(expected_frames) = codec_params.n_frames {
+        let acceptable_gap = (sample_rate as u64 / 2).max(2_048);
+        if expected_frames > decoded_frames.saturating_add(acceptable_gap) {
+            damaged = true;
+        }
+    }
+
+    let extension = path_ref
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let lossy_in_lossless_extension =
+        matches!(codec_name.as_str(), "MP3" | "AAC" | "VORBIS" | "OPUS")
+            && matches!(extension.as_str(), "flac" | "wav" | "aiff" | "alac");
+    let padded_16_bit_high_res = precision_samples >= 1_024
+        && samples_aligned_to_16_bit as f64 / precision_samples as f64 >= 0.999;
+
+    Ok(AudioFileInspection {
+        sample_rate,
+        bits_per_sample,
+        codec_name,
+        damaged,
+        lossy_in_lossless_extension,
+        padded_16_bit_high_res,
+    })
+}
+
 pub struct SymphoniaRingPlayer {
     consumer: HeapCons<f64>,
     stop_flag: Arc<AtomicBool>,

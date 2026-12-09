@@ -187,6 +187,15 @@ private data class TrackMetadata(
     val artwork: ImageBitmap?
 )
 
+private data class AudioInspection(
+    val codecName: String = "",
+    val sampleRateHz: Int = 0,
+    val bitDepth: Int = 0,
+    val isDamaged: Boolean = false,
+    val suspiciousHiRes: Boolean = false,
+    val unavailable: Boolean = false
+)
+
 private data class LibraryTrack(
     val uri: Uri,
     val folderUri: Uri,
@@ -198,7 +207,15 @@ private data class LibraryTrack(
     val album: String,
     val genre: String,
     val year: String,
-    val artwork: ImageBitmap?
+    val artwork: ImageBitmap?,
+    val fileSize: Long = 0L,
+    val lastModified: Long = 0L,
+    val codecName: String = "",
+    val sampleRateHz: Int = 0,
+    val bitDepth: Int = 0,
+    val isDamaged: Boolean = false,
+    val suspiciousHiRes: Boolean = false,
+    val inspectionUnavailable: Boolean = false
 )
 
 private data class CategoryGroup(
@@ -234,20 +251,27 @@ private object BackgroundLibraryManager {
         if (!initialized) {
             initialized = true
             appScope.launch(Dispatchers.IO) {
-                if (_tracks.value.isNotEmpty()) return@launch
-                val cached = loadCachedTracks(appContext)
-                if (cached.isNotEmpty()) {
-                    _tracks.value = cached
-                    return@launch
+                if (_tracks.value.isEmpty()) {
+                    _tracks.value = loadCachedTracks(appContext)
                 }
                 if (folders.isNotEmpty() && scanJob?.isActive != true) {
-                    startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = true)
+                    startBackgroundScan(
+                        appContext,
+                        folders,
+                        allowExternalStorage,
+                        showFullBlockingSpinner = _tracks.value.isEmpty()
+                    )
                 }
             }
             return
         }
-        if (_tracks.value.isEmpty() && folders.isNotEmpty() && scanJob?.isActive != true) {
-            startBackgroundScan(appContext, folders, allowExternalStorage, showFullBlockingSpinner = true)
+        if (folders.isNotEmpty() && scanJob?.isActive != true) {
+            startBackgroundScan(
+                appContext,
+                folders,
+                allowExternalStorage,
+                showFullBlockingSpinner = _tracks.value.isEmpty()
+            )
         }
     }
 
@@ -283,7 +307,13 @@ private object BackgroundLibraryManager {
             }
             if (!isCurrentScan) return@launch
             try {
-                val scanned = scanAllowedFolders(appContext, folders, allowExternalStorage)
+                val cachedTracks = loadCachedTracks(appContext).associateBy { it.uri.toString() }
+                val scanned = scanAllowedFolders(
+                    appContext,
+                    folders,
+                    allowExternalStorage,
+                    cachedTracks
+                )
                 synchronized(scanLock) {
                     if (generation == scanGeneration) {
                         _tracks.value = scanned
@@ -322,6 +352,14 @@ private object BackgroundLibraryManager {
                 put("album", t.album)
                 put("genre", t.genre)
                 put("year", t.year)
+                put("fileSize", t.fileSize)
+                put("lastModified", t.lastModified)
+                put("codecName", t.codecName)
+                put("sampleRateHz", t.sampleRateHz)
+                put("bitDepth", t.bitDepth)
+                put("isDamaged", t.isDamaged)
+                put("suspiciousHiRes", t.suspiciousHiRes)
+                put("inspectionUnavailable", t.inspectionUnavailable)
             }
             arr.put(obj)
         }
@@ -351,7 +389,15 @@ private object BackgroundLibraryManager {
                         album = obj.optString("album", ""),
                         genre = obj.optString("genre", ""),
                         year = obj.optString("year", ""),
-                        artwork = null
+                        artwork = null,
+                        fileSize = obj.optLong("fileSize", 0L),
+                        lastModified = obj.optLong("lastModified", 0L),
+                        codecName = obj.optString("codecName", ""),
+                        sampleRateHz = obj.optInt("sampleRateHz", 0),
+                        bitDepth = obj.optInt("bitDepth", 0),
+                        isDamaged = obj.optBoolean("isDamaged", false),
+                        suspiciousHiRes = obj.optBoolean("suspiciousHiRes", false),
+                        inspectionUnavailable = obj.optBoolean("inspectionUnavailable", false)
                     )
                 )
             }
@@ -2474,8 +2520,36 @@ private fun CollapsedHomeWithPillPlayer(
                     ) {
                         itemsIndexed(filteredTracks, key = { _, item -> item.uri.toString() }) { index, item ->
                             val isCurrent = currentTrack?.uri?.toString() == item.uri.toString()
-                            val itemFormat = remember(item.uri, item.fileName) {
-                                detectAudioFormat(context, item.uri, item.fileName)
+                            val itemFormat = remember(
+                                item.uri,
+                                item.fileName,
+                                item.codecName,
+                                item.sampleRateHz,
+                                item.bitDepth
+                            ) {
+                                if (item.codecName.isBlank()) {
+                                    detectAudioFormat(context, item.uri, item.fileName)
+                                } else {
+                                    buildList {
+                                        add(item.codecName)
+                                        if (item.sampleRateHz > 0) {
+                                            add(
+                                                String.format(
+                                                    Locale.US,
+                                                    "%.1f kHz",
+                                                    item.sampleRateHz / 1000.0
+                                                )
+                                            )
+                                        }
+                                        if (item.bitDepth > 0) add("${item.bitDepth} bit")
+                                    }.joinToString(" • ")
+                                }
+                            }
+                            val inspectionWarning = when {
+                                item.isDamaged -> "Archivo posiblemente dañado"
+                                item.suspiciousHiRes -> "Hi-Res sospechoso: posible conversión desde una fuente de menor calidad"
+                                item.inspectionUnavailable -> "No se pudo verificar el archivo"
+                                else -> null
                             }
                             val detailText = remember(item) {
                                 val metaLine = listOf(item.artist, item.album)
@@ -2545,6 +2619,15 @@ private fun CollapsedHomeWithPillPlayer(
                                         letterSpacing = 1.0.sp,
                                         style = TextStyle(brush = GoldStaticBrush)
                                     )
+                                }
+                                if (inspectionWarning != null) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Warning,
+                                        contentDescription = inspectionWarning,
+                                        tint = Color(0xFFFFB74D),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                 }
                                 if (isCurrent) {
                                     MiniNowPlayingWave(isPlaying = isPlaying)
@@ -3073,14 +3156,17 @@ private fun getFolderDisplayName(context: Context, folderUri: Uri): String {
 private suspend fun scanAllowedFolders(
     context: Context,
     folders: List<Uri>,
-    allowExternalStorage: Boolean
+    allowExternalStorage: Boolean,
+    cachedTracks: Map<String, LibraryTrack>
 ): List<LibraryTrack> = withContext(Dispatchers.IO) {
     data class FoundFile(
         val uri: Uri,
         val folderUri: Uri,
         val folderName: String,
         val isExternal: Boolean,
-        val fileName: String
+        val fileName: String,
+        val fileSize: Long,
+        val lastModified: Long
     )
 
     val found = mutableListOf<FoundFile>()
@@ -3099,7 +3185,17 @@ private suspend fun scanAllowedFolders(
             if (ext in AudioExtensions || mime.startsWith("audio/")) {
                 val uriStr = doc.uri.toString()
                 if (seenUris.add(uriStr)) {
-                    found.add(FoundFile(doc.uri, folderUri, folderName, isExternal, fileName))
+                    found.add(
+                        FoundFile(
+                            doc.uri,
+                            folderUri,
+                            folderName,
+                            isExternal,
+                            fileName,
+                            doc.length(),
+                            doc.lastModified()
+                        )
+                    )
                 }
             }
         }
@@ -3123,7 +3219,25 @@ private suspend fun scanAllowedFolders(
         found.map { f ->
             async(Dispatchers.IO) {
                 permits.withPermit {
+                    val cached = cachedTracks[f.uri.toString()]
+                    if (
+                        cached != null &&
+                        f.fileSize > 0L &&
+                        f.lastModified > 0L &&
+                        cached.fileSize == f.fileSize &&
+                        cached.lastModified == f.lastModified &&
+                        cached.fileName == f.fileName &&
+                        !cached.inspectionUnavailable
+                    ) {
+                        return@withPermit cached.copy(
+                            folderUri = f.folderUri,
+                            folderName = f.folderName,
+                            isExternalStorage = f.isExternal
+                        )
+                    }
+
                     val meta = extractTrackMetadata(context, f.uri, f.fileName)
+                    val inspection = inspectAudioFile(context, f.uri, f.fileName)
                     LibraryTrack(
                         uri = f.uri,
                         folderUri = f.folderUri,
@@ -3135,7 +3249,15 @@ private suspend fun scanAllowedFolders(
                         album = meta.album,
                         genre = meta.genre,
                         year = meta.year,
-                        artwork = meta.artwork
+                        artwork = meta.artwork,
+                        fileSize = f.fileSize,
+                        lastModified = f.lastModified,
+                        codecName = inspection.codecName,
+                        sampleRateHz = inspection.sampleRateHz,
+                        bitDepth = inspection.bitDepth,
+                        isDamaged = inspection.isDamaged,
+                        suspiciousHiRes = inspection.suspiciousHiRes,
+                        inspectionUnavailable = inspection.unavailable
                     )
                 }
             }
@@ -3302,15 +3424,50 @@ private fun detectAudioFormat(context: Context, uri: Uri, fileName: String): Str
     }
 }
 
-private fun prepareAudioFileForRust(context: Context, uri: Uri): File? {
+private fun inspectAudioFile(context: Context, uri: Uri, fileName: String): AudioInspection {
+    if (!AudioBridge.isNativeLibraryLoaded()) {
+        return AudioInspection(unavailable = true)
+    }
+    val tempFile = prepareAudioFileForRust(context, uri, fileName)
+        ?: return AudioInspection(unavailable = true)
+    return try {
+        val fields = AudioBridge.nativeInspectFile(tempFile.absolutePath).split('\t')
+        if (fields.size != 6) {
+            return AudioInspection(unavailable = true)
+        }
+        val codec = fields[0].takeIf { it != "UNKNOWN" }.orEmpty()
+        val sampleRate = fields[1].toIntOrNull() ?: 0
+        val bitDepth = fields[2].toIntOrNull() ?: 0
+        AudioInspection(
+            codecName = codec,
+            sampleRateHz = sampleRate,
+            bitDepth = bitDepth,
+            isDamaged = fields[3].toBoolean(),
+            suspiciousHiRes = fields[4].toBoolean() || fields[5].toBoolean(),
+            unavailable = codec.isBlank() || sampleRate <= 0
+        )
+    } finally {
+        tempFile.delete()
+    }
+}
+
+private fun prepareAudioFileForRust(
+    context: Context,
+    uri: Uri,
+    preferredExtension: String? = null
+): File? {
     var tempFile: File? = null
     return try {
-        val ext = runCatching { context.contentResolver.getType(uri) }
+        val requestedExt = preferredExtension
+            ?.substringAfterLast('.', missingDelimiterValue = "")
+            ?.lowercase(Locale.US)
+            ?.takeIf { it.matches(Regex("[a-z0-9._-]{1,20}")) }
+        val mimeExt = runCatching { context.contentResolver.getType(uri) }
             .getOrNull()
             ?.substringAfterLast('/')
             ?.lowercase(Locale.US)
             ?.takeIf { it.matches(Regex("[a-z0-9._-]{1,20}")) && it != "octet-stream" }
-            ?: "audio"
+        val ext = requestedExt ?: mimeExt ?: "audio"
         val outputFile = File.createTempFile("aura_track_", ".$ext", context.cacheDir)
         tempFile = outputFile
         val input = context.contentResolver.openInputStream(uri) ?: run {

@@ -11,7 +11,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jdouble, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::decoder::SymphoniaRingPlayer;
+use crate::decoder::{inspect_file, SymphoniaRingPlayer};
 use crate::output::{OboeEngine, PlaybackState};
 
 struct AudioEngineController {
@@ -209,6 +209,39 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
     }
 
     JNI_TRUE
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInspectFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> JString {
+    let response = match env.get_string(&path) {
+        Ok(path) => {
+            let path: String = path.into();
+            match inspect_file(&path) {
+                Ok(inspection) => format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    inspection.codec_name,
+                    inspection.sample_rate,
+                    inspection.bits_per_sample,
+                    inspection.damaged,
+                    inspection.lossy_in_lossless_extension,
+                    inspection.padded_16_bit_high_res
+                ),
+                Err(error) => {
+                    log::warn!("Aura scanner: no se pudo inspeccionar el archivo: {error}");
+                    "UNKNOWN\t0\t0\tfalse\tfalse\tfalse".to_string()
+                }
+            }
+        }
+        Err(error) => {
+            log::error!("Aura scanner: no se pudo leer la ruta del archivo: {error}");
+            "UNKNOWN\t0\t0\tfalse\tfalse\tfalse".to_string()
+        }
+    };
+    env.new_string(response).expect("new_string").into()
 }
 
 #[no_mangle]
