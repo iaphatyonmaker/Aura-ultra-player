@@ -1094,7 +1094,6 @@ pub struct OboeEngine {
     stream: AudioStreamAsync<Output, AuraOboeCallback>,
     spectrum_worker: SpectrumWorker,
     pub sample_rate: i32,
-    pub device_id: i32,
 }
 
 fn start_spectrum_worker(state: &Arc<PlaybackState>) -> (HeapProd<f32>, SpectrumWorker) {
@@ -1218,13 +1217,19 @@ impl OboeEngine {
             .start()
             .map_err(|e| format!("Error iniciando stream Oboe: {e:?}"))?;
 
-        let device_id = stream.get_device_id();
         Ok(Self {
             stream,
             spectrum_worker,
             sample_rate: actual_rate,
-            device_id,
         })
+    }
+
+    pub fn output_sample_rate(&self) -> i32 {
+        self.stream.get_sample_rate()
+    }
+
+    pub fn output_device_id(&self) -> i32 {
+        self.stream.get_device_id()
     }
 
     pub fn stop(&mut self) {

@@ -607,7 +607,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetOutputSamp
     get_controller()
         .lock()
         .ok()
-        .and_then(|ctrl| ctrl.engine.as_ref().map(|engine| engine.sample_rate as jint))
+        .and_then(|ctrl| ctrl.engine.as_ref().map(|engine| engine.output_sample_rate() as jint))
         .unwrap_or(0)
 }
 
@@ -619,7 +619,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetOutputDevi
     get_controller()
         .lock()
         .ok()
-        .and_then(|ctrl| ctrl.engine.as_ref().map(|engine| engine.device_id as jint))
+        .and_then(|ctrl| ctrl.engine.as_ref().map(|engine| engine.output_device_id() as jint))
         .unwrap_or(-1)
 }
 

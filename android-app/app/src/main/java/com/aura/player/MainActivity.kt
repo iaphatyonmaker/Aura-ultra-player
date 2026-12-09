@@ -20,8 +20,10 @@ import android.graphics.RectF
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioMixerAttributes
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -1150,9 +1152,33 @@ private object PlaybackStateHolder {
 
     @Volatile
     var sleepTimerFading: Boolean = false
+
+    @Volatile
+    var bitPerfectMixerEnabled: Boolean = false
+
+    @Volatile
+    var preferredMixerDeviceId: Int = -1
+
+    @Volatile
+    var preferredMixerSampleRate: Int = 0
+
+    @Volatile
+    var lastMixerRouteDeviceId: Int = Int.MIN_VALUE
+
+    @Volatile
+    var lastMixerSourceSampleRate: Int = Int.MIN_VALUE
+
+    @Volatile
+    var lastMixerSourceIsDsd: Boolean = false
 }
 
-private fun audioOutputDescription(context: Context, trackSampleRate: Int): String {
+private fun playbackAudioAttributes(): AudioAttributes =
+    AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
+private fun currentOutputDeviceInfo(context: Context): AudioDeviceInfo? {
     val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
     val routedId = if (AudioBridge.isNativeLibraryLoaded()) {
@@ -1160,43 +1186,239 @@ private fun audioOutputDescription(context: Context, trackSampleRate: Int): Stri
     } else {
         -1
     }
-    val routedDevice = outputs.firstOrNull { it.id == routedId }
-    val fallbackDevice = outputs.firstOrNull {
-        it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-    } ?: outputs.firstOrNull {
-        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-            it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-            it.type == AudioDeviceInfo.TYPE_BLE_BROADCAST
-    } ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-    val device = routedDevice ?: fallbackDevice
-    val outputName = when (device?.type) {
-        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "DAC USB"
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        AudioDeviceInfo.TYPE_BLE_HEADSET,
-        AudioDeviceInfo.TYPE_BLE_SPEAKER,
-        AudioDeviceInfo.TYPE_BLE_BROADCAST -> "Bluetooth"
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Auriculares"
-        else -> "Altavoz"
+    outputs.firstOrNull { it.id == routedId }?.let { return it }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return audioManager.getAudioDevicesForAttributes(playbackAudioAttributes()).firstOrNull()
     }
+    return null
+}
+
+private fun isUsbAudioDevice(device: AudioDeviceInfo): Boolean =
+    device.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+        device.type == AudioDeviceInfo.TYPE_USB_HEADSET
+
+private fun outputDeviceName(device: AudioDeviceInfo?): String = when (device?.type) {
+    AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "DAC USB"
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+    AudioDeviceInfo.TYPE_BLE_HEADSET,
+    AudioDeviceInfo.TYPE_BLE_SPEAKER,
+    AudioDeviceInfo.TYPE_BLE_BROADCAST -> "Bluetooth"
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Auriculares"
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Altavoz"
+    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Auricular del teléfono"
+    null -> "Salida no identificada"
+    else -> "Salida externa"
+}
+
+private fun clearMixerPreference(audioManager: AudioManager, device: AudioDeviceInfo) {
+    try {
+        if (!audioManager.clearPreferredMixerAttributes(playbackAudioAttributes(), device)) {
+            android.util.Log.w("AuraAudio", "Android no pudo borrar la preferencia del mezclador")
+        }
+    } catch (error: IllegalArgumentException) {
+        android.util.Log.w("AuraAudio", "El dispositivo salió de ruta antes de borrar su preferencia", error)
+    } catch (error: SecurityException) {
+        android.util.Log.e("AuraAudio", "No se pudo borrar la preferencia del mezclador", error)
+    }
+}
+
+private fun clearPreferredMixerAttributes(context: Context) {
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val previousDeviceId = PlaybackStateHolder.preferredMixerDeviceId
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && previousDeviceId >= 0) {
+        val device = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .firstOrNull { it.id == previousDeviceId }
+        if (device != null) clearMixerPreference(audioManager, device)
+    }
+    PlaybackStateHolder.bitPerfectMixerEnabled = false
+    PlaybackStateHolder.preferredMixerDeviceId = -1
+    PlaybackStateHolder.preferredMixerSampleRate = 0
+}
+
+private fun isDsdTrack(track: LibraryTrack): Boolean =
+    track.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("dsf", "dff")
+
+private fun configureUsbBitPerfectMixer(context: Context, track: LibraryTrack) {
+    val outputDevice = currentOutputDeviceInfo(context)
+    val sourceRate = track.sampleRateHz
+    val isDsd = isDsdTrack(track)
+    PlaybackStateHolder.lastMixerRouteDeviceId = outputDevice?.id ?: -1
+    PlaybackStateHolder.lastMixerSourceSampleRate = sourceRate
+    PlaybackStateHolder.lastMixerSourceIsDsd = isDsd
+
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        clearPreferredMixerAttributes(context)
+        return
+    }
+
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    if (outputDevice == null || !isUsbAudioDevice(outputDevice)) {
+        clearPreferredMixerAttributes(context)
+        return
+    }
+    if (isDsd || sourceRate <= 0) {
+        clearPreferredMixerAttributes(context)
+        return
+    }
+
+    val supportedAttributes = try {
+        audioManager.getSupportedMixerAttributes(outputDevice)
+    } catch (error: IllegalArgumentException) {
+        clearPreferredMixerAttributes(context)
+        android.util.Log.w("AuraAudio", "El DAC USB dejó de estar disponible al consultar sus formatos", error)
+        return
+    } catch (error: SecurityException) {
+        clearPreferredMixerAttributes(context)
+        android.util.Log.e("AuraAudio", "No se pudieron consultar los formatos del DAC USB", error)
+        return
+    }
+    val supportedFormat = supportedAttributes.firstOrNull { attributes ->
+        val format = attributes.format
+        format.sampleRate == sourceRate &&
+            format.channelCount == 2 &&
+            format.encoding in setOf(
+                AudioFormat.ENCODING_PCM_16BIT,
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT,
+                AudioFormat.ENCODING_PCM_FLOAT
+            )
+    }?.format
+    if (supportedFormat == null) {
+        clearPreferredMixerAttributes(context)
+        android.util.Log.i(
+            "AuraAudio",
+            "El DAC USB no ofrece mezcla bit-perfect a ${sourceRate} Hz; se mantiene la ruta estándar"
+        )
+        return
+    }
+
+    if (PlaybackStateHolder.preferredMixerDeviceId != outputDevice.id) {
+        clearPreferredMixerAttributes(context)
+    }
+    val attributes = AudioMixerAttributes.Builder(supportedFormat)
+        .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+        .build()
+    try {
+        val accepted = audioManager.setPreferredMixerAttributes(
+            playbackAudioAttributes(),
+            outputDevice,
+            attributes
+        )
+        val applied = audioManager.getPreferredMixerAttributes(
+            playbackAudioAttributes(),
+            outputDevice
+        )
+        val isApplied = accepted &&
+            applied != null &&
+            applied.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+            applied.format.sampleRate == sourceRate
+        if (isApplied) {
+            PlaybackStateHolder.bitPerfectMixerEnabled = true
+            PlaybackStateHolder.preferredMixerDeviceId = outputDevice.id
+            PlaybackStateHolder.preferredMixerSampleRate = sourceRate
+        } else {
+            if (PlaybackStateHolder.preferredMixerDeviceId != outputDevice.id) {
+                clearMixerPreference(audioManager, outputDevice)
+            }
+            clearPreferredMixerAttributes(context)
+            android.util.Log.i(
+                "AuraAudio",
+                "Android rechazó la preferencia bit-perfect; se mantiene la ruta estándar"
+            )
+        }
+    } catch (error: IllegalArgumentException) {
+        clearPreferredMixerAttributes(context)
+        android.util.Log.w("AuraAudio", "El DAC USB dejó de estar disponible al configurar el mezclador", error)
+    } catch (error: SecurityException) {
+        clearPreferredMixerAttributes(context)
+        android.util.Log.e("AuraAudio", "No se pudo configurar el mezclador del DAC USB", error)
+    }
+}
+
+private fun verifyPreferredMixerOutput(context: Context) {
+    if (!PlaybackStateHolder.bitPerfectMixerEnabled || !AudioBridge.isNativeLibraryLoaded()) return
+    val outputDeviceId = AudioBridge.nativeGetOutputDeviceId()
+    val outputRate = AudioBridge.nativeGetOutputSampleRate()
+    val expectedDeviceId = PlaybackStateHolder.preferredMixerDeviceId
+    val expectedRate = PlaybackStateHolder.preferredMixerSampleRate
+    val outputDevice = currentOutputDeviceInfo(context)
+    if (outputDeviceId != expectedDeviceId ||
+        outputRate != expectedRate ||
+        outputDevice?.id != expectedDeviceId ||
+        outputDevice?.let(::isUsbAudioDevice) != true
+    ) {
+        android.util.Log.w(
+            "AuraAudio",
+            "La salida real (${outputDeviceId}, ${outputRate} Hz) no coincide con la preferencia del DAC USB; se desactiva el estado bit-perfect"
+        )
+        clearPreferredMixerAttributes(context)
+    }
+}
+
+private fun refreshActiveOutputMixerPreference(context: Context) {
+    if (!AudioBridge.isNativeLibraryLoaded()) {
+        clearPreferredMixerAttributes(context)
+        return
+    }
+    val currentUri = PlaybackStateHolder.queueUris.getOrNull(PlaybackStateHolder.index)
+        ?: run {
+            clearPreferredMixerAttributes(context)
+            return
+        }
+    val track = BackgroundLibraryManager.tracks.value
+        .firstOrNull { it.uri.toString() == currentUri }
+    if (track == null) {
+        clearPreferredMixerAttributes(context)
+        return
+    }
+    val outputDeviceId = currentOutputDeviceInfo(context)?.id ?: -1
+    val isDsd = isDsdTrack(track)
+    if (PlaybackStateHolder.lastMixerRouteDeviceId == outputDeviceId &&
+        PlaybackStateHolder.lastMixerSourceSampleRate == track.sampleRateHz &&
+        PlaybackStateHolder.lastMixerSourceIsDsd == isDsd
+    ) {
+        verifyPreferredMixerOutput(context)
+        return
+    }
+    configureUsbBitPerfectMixer(context, track)
+    verifyPreferredMixerOutput(context)
+}
+
+private fun audioOutputDescription(
+    context: Context,
+    trackSampleRate: Int,
+    isDsd: Boolean
+): String {
+    val device = currentOutputDeviceInfo(context)
+    val outputName = outputDeviceName(device)
     val outputRate = if (AudioBridge.isNativeLibraryLoaded()) {
         AudioBridge.nativeGetOutputSampleRate()
     } else {
         0
     }
-    val sampleRate = outputRate.takeIf { it > 0 }
-        ?: audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
-            ?.toIntOrNull()
-            ?.takeIf { it > 0 }
-        ?: trackSampleRate
-    val rateLabel = sampleRate.takeIf { it > 0 }
-        ?.let { String.format(Locale.US, "%.1f kHz", it / 1000.0) }
-        ?: "frecuencia desconocida"
-    return "$outputName · $rateLabel"
+    fun formatHz(rate: Int): String =
+        rate.takeIf { it > 0 }
+            ?.let { String.format(Locale.US, "%,d Hz", it) }
+            ?: "frecuencia desconocida"
+
+    val source = "Archivo origen · ${formatHz(trackSampleRate)}"
+    val processing = if (isDsd) "DSD→PCM/DSP" else "DSP"
+    val finalRate = formatHz(outputRate)
+    val mixerStatus = if (device?.let(::isUsbAudioDevice) == true) {
+        if (PlaybackStateHolder.bitPerfectMixerEnabled &&
+            PlaybackStateHolder.preferredMixerDeviceId == device.id &&
+            PlaybackStateHolder.preferredMixerSampleRate == outputRate
+        ) {
+            " · Mezclador HAL bit-perfect"
+        } else {
+            " · Mezclador estándar"
+        }
+    } else {
+        ""
+    }
+    return "$source → $processing → $outputName · $finalRate$mixerStatus"
 }
 
 private fun applyPlaybackOutputGain(scale: Float = 1.0f) {
@@ -1391,7 +1613,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var elapsedSeconds by remember { mutableDoubleStateOf(0.0) }
     var durationSeconds by remember { mutableDoubleStateOf(0.0) }
     var sampleRateHz by remember { mutableIntStateOf(0) }
-    var audioOutputInfo by remember { mutableStateOf(audioOutputDescription(context, 0)) }
+    var audioOutputInfo by remember { mutableStateOf(audioOutputDescription(context, 0, false)) }
     var bitDepth by remember { mutableIntStateOf(0) }
     var realFormat by remember { mutableStateOf("") }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
@@ -1445,7 +1667,10 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
             } else {
                 -1
             }
-            audioOutputInfo = audioOutputDescription(context, sampleRateHz)
+            val isDsd = realFormat.contains("DSD", ignoreCase = true) ||
+                realFormat.contains("DSF", ignoreCase = true) ||
+                realFormat.contains("DFF", ignoreCase = true)
+            audioOutputInfo = audioOutputDescription(context, sampleRateHz, isDsd)
             delay(250L)
         }
     }
@@ -2983,7 +3208,7 @@ private fun ExpandedNowPlayingScreen(
                 text = audioOutputInfo,
                 color = TextSecondary,
                 fontSize = 11.sp,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -5994,11 +6219,18 @@ private fun loadTrackInRust(context: Context, track: LibraryTrack): Boolean =
         val tempFile = prepareAudioFileForRust(context, track.sourceUri, track.fileName)
             ?: return@synchronized false
         try {
-            AudioBridge.nativeLoadFile(
+            configureUsbBitPerfectMixer(context, track)
+            val loaded = AudioBridge.nativeLoadFile(
                 tempFile.absolutePath,
                 track.cueStartSeconds,
                 track.cueEndSeconds ?: -1.0
             )
+            if (loaded) {
+                verifyPreferredMixerOutput(context)
+            } else {
+                clearPreferredMixerAttributes(context)
+            }
+            loaded
         } finally {
             tempFile.delete()
         }
@@ -6093,10 +6325,12 @@ class AuraPlaybackService : Service() {
     }
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            refreshActiveOutputMixerPreference(applicationContext)
             refreshNotification()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            refreshActiveOutputMixerPreference(applicationContext)
             refreshNotification()
         }
     }
@@ -6532,6 +6766,7 @@ class AuraPlaybackService : Service() {
             }
             refreshNotification()
         }
+        refreshActiveOutputMixerPreference(applicationContext)
         val pos = nativePositionSeconds()
         val dur = nativeDurationSeconds()
         PlaybackStateHolder.elapsed = pos
