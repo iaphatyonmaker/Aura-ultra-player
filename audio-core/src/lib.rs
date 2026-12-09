@@ -88,7 +88,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeInit(
 
 #[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetLastError<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass,
 ) -> JString<'local> {
     let value = get_last_engine_error()
@@ -180,14 +180,15 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeLoadFile(
         }
     }
 
-    let mut player_guard = match ctrl.state.player.lock() {
+    let playback_state = Arc::clone(&ctrl.state);
+    let mut player_guard = match playback_state.player.lock() {
         Ok(guard) => guard,
         Err(e) => {
             set_last_engine_error(format!("No se pudo bloquear el decodificador de audio: {e}"));
             return JNI_FALSE;
         }
     };
-    ctrl.state.reset_position();
+    playback_state.reset_position();
     ctrl.track_duration_seconds = duration_secs;
     ctrl.track_bit_depth = new_player.track_info.bits_per_sample;
     ctrl.track_codec_name = new_player.track_info.codec_name.clone();

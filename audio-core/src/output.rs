@@ -114,7 +114,8 @@ impl AudioOutputCallback for AuraOboeCallback {
         let source_rate = player.track_info.sample_rate.max(1) as f64;
         let output_rate = stream.get_sample_rate().max(1) as f64;
         let ratio = source_rate / output_rate;
-        let mut source_frames_needed = if self.resampler_has_previous { 0 } else { 1 };
+        let mut source_frames_needed: usize =
+            if self.resampler_has_previous { 0 } else { 1 };
         let mut resampler_ready = self.resampler_ready;
         let mut phase = self.resampler_phase;
         for _ in 0..audio_data.len() {
