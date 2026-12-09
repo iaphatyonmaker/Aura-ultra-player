@@ -711,10 +711,6 @@ impl SymphoniaRingPlayer {
                                 *error = None;
                             }
                         }
-                        if segment_frame_limit.is_some_and(|limit| decoded_frames >= limit) {
-                            thread_eof.store(true, Ordering::Release);
-                            break;
-                        }
                         Err(error) => {
                             report_decode_error(
                                 &thread_error,
@@ -723,6 +719,10 @@ impl SymphoniaRingPlayer {
                             );
                             break;
                         }
+                    }
+                    if segment_frame_limit.is_some_and(|limit| decoded_frames >= limit) {
+                        thread_eof.store(true, Ordering::Release);
+                        break;
                     }
                 }
 
@@ -928,7 +928,6 @@ impl SymphoniaRingPlayer {
             let mut reader = reader;
             let mut decimator = decimator;
             let mut pcm = Vec::with_capacity(16_384);
-            let mut raw_dsd = Vec::new();
             let mut absolute_output_frame = (segment_start * output_rate as f64).round() as u64;
             let mut bytes_to_skip_per_channel = 0u64;
             let mut dst_frames_to_skip = 0u64;
@@ -998,7 +997,6 @@ impl SymphoniaRingPlayer {
                     }
                     absolute_output_frame = (target * output_rate as f64).round() as u64;
                     pcm.clear();
-                    raw_dsd.clear();
                     fade_applied = 0;
                     thread_eof.store(false, Ordering::Release);
                     if let Ok(mut error) = thread_error.lock() {
