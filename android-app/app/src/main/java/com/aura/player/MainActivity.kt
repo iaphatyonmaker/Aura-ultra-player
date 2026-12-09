@@ -1044,6 +1044,18 @@ private fun saveStereoBalance(context: Context, balance: Float) {
         .apply()
 }
 
+private fun loadReplayGainMode(context: Context): Int =
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .getInt("replay_gain_mode_v1", 0)
+        .coerceIn(0, 2)
+
+private fun saveReplayGainMode(context: Context, mode: Int) {
+    context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putInt("replay_gain_mode_v1", mode.coerceIn(0, 2))
+        .apply()
+}
+
 private fun loadCrossfadeSeconds(context: Context): Float =
     context.getSharedPreferences("aura_player_prefs", Context.MODE_PRIVATE)
         .getFloat("crossfade_seconds_v1", 0f)
@@ -1210,6 +1222,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
     var stereoBalance by remember { mutableFloatStateOf(loadStereoBalance(context)) }
+    var replayGainMode by remember { mutableIntStateOf(loadReplayGainMode(context)) }
     var crossfadeSeconds by remember { mutableFloatStateOf(loadCrossfadeSeconds(context)) }
     var sleepTimerDeadlineMs by remember { mutableLongStateOf(PlaybackStateHolder.sleepTimerDeadlineMs) }
     var sleepTimerEndOfTrack by remember { mutableStateOf(PlaybackStateHolder.sleepTimerEndOfTrack) }
@@ -1264,6 +1277,12 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     LaunchedEffect(crossfadeSeconds) {
         if (AudioBridge.isNativeLibraryLoaded()) {
             AudioBridge.nativeSetCrossfadeSeconds(crossfadeSeconds.toDouble())
+        }
+    }
+
+    LaunchedEffect(replayGainMode) {
+        if (AudioBridge.isNativeLibraryLoaded()) {
+            AudioBridge.nativeSetReplayGainMode(replayGainMode)
         }
     }
 
@@ -1333,6 +1352,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                 AudioBridge.nativeSeekToSeconds(saved.elapsed)
                 applyPlaybackOutputGain()
                 AudioBridge.nativeSetStereoBalance(stereoBalance.toDouble())
+                AudioBridge.nativeSetReplayGainMode(replayGainMode)
                 for (i in eqGainsDb.indices) {
                     AudioBridge.nativeSetEqBand(i, eqGainsDb[i].toDouble())
                 }
@@ -1367,6 +1387,13 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         stereoBalance = clamped
         AudioBridge.nativeSetStereoBalance(clamped.toDouble())
         saveStereoBalance(context, clamped)
+    }
+
+    fun updateReplayGainMode(mode: Int) {
+        val clamped = mode.coerceIn(0, 2)
+        replayGainMode = clamped
+        AudioBridge.nativeSetReplayGainMode(clamped)
+        saveReplayGainMode(context, clamped)
     }
 
     fun updateCrossfadeSeconds(seconds: Float) {
@@ -1724,6 +1751,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                     PlaybackStateHolder.handledTrackGeneration = AudioBridge.nativeGetTrackGeneration()
                     applyPlaybackOutputGain()
                     AudioBridge.nativeSetStereoBalance(stereoBalance.toDouble())
+                    AudioBridge.nativeSetReplayGainMode(replayGainMode)
                     val updatedStats = recordTrackPlay(appContext, trackUri.toString())
                     Handler(Looper.getMainLooper()).post {
                         if (updatedStats != null) {
@@ -2281,9 +2309,11 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         onRemoveTrackFromPlaylist = { id, uri -> removeTrackFromPlaylist(id, uri) },
                         dspGain = dspGain,
                         stereoBalance = stereoBalance,
+                        replayGainMode = replayGainMode,
                         eqGainsDb = eqGainsDb,
                         onDspGainChange = { updateDspGain(it) },
                         onStereoBalanceChange = { updateStereoBalance(it) },
+                        onReplayGainModeChange = { updateReplayGainMode(it) },
                         crossfadeSeconds = crossfadeSeconds,
                         continuousAlbumNext = isContinuousAlbumPair(
                             currentTrack,
@@ -3736,6 +3766,43 @@ private fun Equalizer10BandCard(
 }
 
 @Composable
+private fun ReplayGainModeSelector(
+    mode: Int,
+    onModeChange: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "ReplayGain",
+            color = TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Desactivado", 1 to "Pista", 2 to "Álbum").forEach { (value, label) ->
+                FilterChip(
+                    selected = mode == value,
+                    onClick = { onModeChange(value) },
+                    label = { Text(label) }
+                )
+            }
+        }
+        Text(
+            text = "Ajuste estático con peak; no comprime el rango dinámico.",
+            color = TextSecondary,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
 private fun DspGainControlBar(
     gain: Float,
     onGainChange: (Float) -> Unit
@@ -3942,11 +4009,13 @@ private fun CollapsedHomeWithPillPlayer(
     onRemoveTrackFromPlaylist: (String, String) -> Boolean,
     dspGain: Float,
     stereoBalance: Float,
+    replayGainMode: Int,
     crossfadeSeconds: Float,
     continuousAlbumNext: Boolean,
     eqGainsDb: List<Float>,
     onDspGainChange: (Float) -> Unit,
     onStereoBalanceChange: (Float) -> Unit,
+    onReplayGainModeChange: (Int) -> Unit,
     onCrossfadeSecondsChange: (Float) -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onResetEq: () -> Unit,
@@ -4219,6 +4288,10 @@ private fun CollapsedHomeWithPillPlayer(
                     StereoBalanceControlBar(
                         balance = stereoBalance,
                         onBalanceChange = onStereoBalanceChange
+                    )
+                    ReplayGainModeSelector(
+                        mode = replayGainMode,
+                        onModeChange = onReplayGainModeChange
                     )
                     CrossfadeControlBar(
                         seconds = crossfadeSeconds,
@@ -5713,6 +5786,7 @@ class AuraPlaybackService : Service() {
         AuraPlaybackService.isRunning = true
         if (AudioBridge.isNativeLibraryLoaded()) {
             AudioBridge.nativeSetCrossfadeSeconds(loadCrossfadeSeconds(applicationContext).toDouble())
+            AudioBridge.nativeSetReplayGainMode(loadReplayGainMode(applicationContext))
         }
         createChannel()
         audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)

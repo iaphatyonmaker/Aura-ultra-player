@@ -32,6 +32,7 @@ pub struct PlaybackState {
     master_gain_bits: AtomicU64,
     /// Balance estéreo de -1 (izquierda) a +1 (derecha), también atómico.
     stereo_balance_bits: AtomicU64,
+    replay_gain_mode: AtomicU32,
     crossfade_seconds_bits: AtomicU64,
     /// Contador de frames reproducidos para calcular la posición actual en segundos.
     frames_played: AtomicU64,
@@ -71,6 +72,7 @@ impl PlaybackState {
             eq_params: SharedEqParams::new(48_000),
             master_gain_bits: AtomicU64::new(1.0_f64.to_bits()),
             stereo_balance_bits: AtomicU64::new(0.0_f64.to_bits()),
+            replay_gain_mode: AtomicU32::new(0),
             crossfade_seconds_bits: AtomicU64::new(0.0_f64.to_bits()),
             frames_played: AtomicU64::new(0),
             resampler_epoch: AtomicU64::new(0),
@@ -104,6 +106,14 @@ impl PlaybackState {
 
     pub fn get_stereo_balance(&self) -> f64 {
         f64::from_bits(self.stereo_balance_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn set_replay_gain_mode(&self, mode: u32) {
+        self.replay_gain_mode.store(mode.min(2), Ordering::Relaxed);
+    }
+
+    pub fn get_replay_gain_mode(&self) -> u32 {
+        self.replay_gain_mode.load(Ordering::Relaxed)
     }
 
     pub fn set_crossfade_seconds(&self, seconds: f64) {
@@ -919,6 +929,10 @@ fn render_track_audio(
         let mut source_index = 0;
         let gain = state.get_gain();
         let balance = state.get_stereo_balance();
+        let replay_gain = player
+            .track_info
+            .replay_gain
+            .linear_gain(state.get_replay_gain_mode());
         let mut frames_played = 0;
 
         for frame in audio_data.iter_mut() {
@@ -971,8 +985,8 @@ fn render_track_audio(
 
             let (prev_l, prev_r) = renderer.resampler_previous;
             let (next_l, next_r) = renderer.resampler_next;
-            let raw_l = prev_l + (next_l - prev_l) * renderer.resampler_phase;
-            let raw_r = prev_r + (next_r - prev_r) * renderer.resampler_phase;
+            let raw_l = (prev_l + (next_l - prev_l) * renderer.resampler_phase) * replay_gain;
+            let raw_r = (prev_r + (next_r - prev_r) * renderer.resampler_phase) * replay_gain;
             let (eq_l, eq_r) = eq.process_frame(raw_l, raw_r);
             let (balanced_l, balanced_r) = apply_stereo_balance(eq_l, eq_r, balance);
             *frame = (balanced_l * gain, balanced_r * gain);
@@ -1273,6 +1287,15 @@ mod tests {
         assert_eq!(state.get_stereo_balance(), 0.5);
         state.set_stereo_balance(1.5);
         assert_eq!(state.get_stereo_balance(), 1.0);
+    }
+
+    #[test]
+    fn replay_gain_mode_is_clamped_to_supported_values() {
+        let state = PlaybackState::new();
+        state.set_replay_gain_mode(3);
+        assert_eq!(state.get_replay_gain_mode(), 2);
+        state.set_replay_gain_mode(1);
+        assert_eq!(state.get_replay_gain_mode(), 1);
     }
 
     #[test]

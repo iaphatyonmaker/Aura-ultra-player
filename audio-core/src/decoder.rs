@@ -44,6 +44,42 @@ fn find_lyrics_tag(tags: &[Tag]) -> Option<String> {
     })
 }
 
+fn parse_replaygain_number(value: &str) -> Option<f64> {
+    value
+        .trim()
+        .split_whitespace()
+        .next()?
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+}
+
+fn read_replaygain_tags(tags: &[Tag], replay_gain: &mut ReplayGainMetadata) {
+    for tag in tags {
+        let key = tag
+            .key
+            .rsplit(':')
+            .next()
+            .unwrap_or(&tag.key)
+            .trim()
+            .to_ascii_lowercase()
+            .replace('-', "_");
+        let Value::String(value) = &tag.value else {
+            continue;
+        };
+        let Some(number) = parse_replaygain_number(value) else {
+            continue;
+        };
+        match key.as_str() {
+            "replaygain_track_gain" => replay_gain.track_gain_db = Some(number),
+            "replaygain_track_peak" => replay_gain.track_peak = Some(number),
+            "replaygain_album_gain" => replay_gain.album_gain_db = Some(number),
+            "replaygain_album_peak" => replay_gain.album_peak = Some(number),
+            _ => {}
+        }
+    }
+}
+
 pub fn extract_lyrics<P: AsRef<Path>>(path: P) -> Result<Option<String>, String> {
     let path_ref = path.as_ref();
     let file = File::open(path_ref).map_err(|error| format!("Error abriendo archivo: {error}"))?;
@@ -86,6 +122,89 @@ pub struct TrackInfo {
     pub duration_seconds: f64,
     pub bits_per_sample: u32,
     pub codec_name: String,
+    pub replay_gain: ReplayGainMetadata,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReplayGainMetadata {
+    pub track_gain_db: Option<f64>,
+    pub track_peak: Option<f64>,
+    pub album_gain_db: Option<f64>,
+    pub album_peak: Option<f64>,
+}
+
+impl ReplayGainMetadata {
+    pub fn linear_gain(&self, mode: u32) -> f64 {
+        let (gain_db, peak) = match mode {
+            1 => (self.track_gain_db, self.track_peak),
+            2 => (
+                self.album_gain_db.or(self.track_gain_db),
+                self.album_peak.or(self.track_peak),
+            ),
+            _ => return 1.0,
+        };
+        let Some(gain_db) = gain_db.filter(|gain| gain.is_finite()) else {
+            return 1.0;
+        };
+        let gain = 10.0_f64.powf(gain_db.clamp(-60.0, 24.0) / 20.0);
+        peak.filter(|value| value.is_finite() && *value > 0.0)
+            .map(|value| gain.min(1.0 / value))
+            .unwrap_or(gain)
+    }
+}
+
+#[cfg(test)]
+mod replay_gain_tests {
+    use super::*;
+
+    #[test]
+    fn parses_replaygain_tags_with_id3_prefix_and_db_suffix() {
+        let tags = [
+            Tag {
+                key: "TXXX:REPLAYGAIN_TRACK_GAIN".to_string(),
+                value: Value::String("-7.25 dB".to_string()),
+                std_key: None,
+            },
+            Tag {
+                key: "replaygain_track_peak".to_string(),
+                value: Value::String("0.8".to_string()),
+                std_key: None,
+            },
+            Tag {
+                key: "REPLAYGAIN_ALBUM_GAIN".to_string(),
+                value: Value::String("-5.0 dB".to_string()),
+                std_key: None,
+            },
+        ];
+        let mut metadata = ReplayGainMetadata::default();
+        read_replaygain_tags(&tags, &mut metadata);
+
+        assert_eq!(metadata.track_gain_db, Some(-7.25));
+        assert_eq!(metadata.track_peak, Some(0.8));
+        assert_eq!(metadata.album_gain_db, Some(-5.0));
+    }
+
+    #[test]
+    fn replaygain_numbers_reject_non_finite_values() {
+        assert_eq!(parse_replaygain_number("3.5 dB"), Some(3.5));
+        assert_eq!(parse_replaygain_number("NaN dB"), None);
+        assert_eq!(parse_replaygain_number(""), None);
+    }
+
+    #[test]
+    fn selected_replaygain_mode_applies_static_gain_with_peak_ceiling() {
+        let metadata = ReplayGainMetadata {
+            track_gain_db: Some(6.0),
+            track_peak: Some(0.8),
+            album_gain_db: Some(-3.0),
+            album_peak: Some(0.5),
+        };
+
+        assert_eq!(metadata.linear_gain(0), 1.0);
+        assert!((metadata.linear_gain(1) - 1.25).abs() < 1e-12);
+        assert!((metadata.linear_gain(2) - 10.0_f64.powf(-3.0 / 20.0)).abs() < 1e-12);
+        assert_eq!(ReplayGainMetadata::default().linear_gain(1), 1.0);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -305,7 +424,16 @@ impl SymphoniaRingPlayer {
             )
             .map_err(|e| format!("Error al sondear contenedor: {e}"))?;
 
+        let mut replay_gain = ReplayGainMetadata::default();
+        if let Some(metadata) = probed.metadata.get() {
+            if let Some(revision) = metadata.current() {
+                read_replaygain_tags(revision.tags(), &mut replay_gain);
+            }
+        }
         let mut format_reader = probed.format;
+        if let Some(revision) = format_reader.metadata().current() {
+            read_replaygain_tags(revision.tags(), &mut replay_gain);
+        }
         let track = format_reader
             .tracks()
             .iter()
@@ -540,6 +668,7 @@ impl SymphoniaRingPlayer {
                 duration_seconds,
                 bits_per_sample,
                 codec_name,
+                replay_gain,
             },
         })
     }

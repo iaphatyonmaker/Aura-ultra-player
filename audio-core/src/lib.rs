@@ -482,6 +482,17 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetStereoBala
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetReplayGainMode(
+    _env: JNIEnv,
+    _class: JClass,
+    mode: jint,
+) {
+    if let Ok(ctrl) = get_controller().lock() {
+        ctrl.state.set_replay_gain_mode(mode.clamp(0, 2) as u32);
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetEqBand(
     _env: JNIEnv,
     _class: JClass,

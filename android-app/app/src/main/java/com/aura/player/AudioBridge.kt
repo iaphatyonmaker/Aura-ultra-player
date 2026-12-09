@@ -93,6 +93,9 @@ object AudioBridge {
     external fun nativeSetStereoBalance(balance: Double)
 
     @JvmStatic
+    external fun nativeSetReplayGainMode(mode: Int)
+
+    @JvmStatic
     external fun nativeSetCrossfadeSeconds(seconds: Double)
 
     @JvmStatic
