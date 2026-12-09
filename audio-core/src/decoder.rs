@@ -415,7 +415,7 @@ impl SymphoniaRingPlayer {
         }
 
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
-        let probed = get_probe()
+        let mut probed = get_probe()
             .format(
                 &hint,
                 mss,
