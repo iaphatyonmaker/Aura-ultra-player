@@ -513,7 +513,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPositionSe
 
 #[no_mangle]
 pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetSpectrumLevels<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jfloatArray {
     let levels = get_controller()

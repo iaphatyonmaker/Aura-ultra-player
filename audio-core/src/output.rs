@@ -182,7 +182,7 @@ impl SpectrumWorker {
 
                     let mut received_samples = 0;
                     while received_samples < FFT_SIZE * 2 {
-                        let Some(sample) = consumer.pop() else {
+                        let Some(sample) = consumer.try_pop() else {
                             break;
                         };
                         analyzer.push(sample, &levels);
