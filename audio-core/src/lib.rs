@@ -8,11 +8,11 @@ use std::sync::{
 };
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jdouble, jint, jlong, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jdouble, jfloatArray, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::decoder::{inspect_file, SymphoniaRingPlayer};
-use crate::output::{OboeEngine, PlaybackState, PreloadedPlayer};
+use crate::output::{OboeEngine, PlaybackState, PreloadedPlayer, SPECTRUM_BAND_COUNT};
 
 struct AudioEngineController {
     state: Arc<PlaybackState>,
@@ -509,6 +509,25 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetPositionSe
     } else {
         0.0
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeGetSpectrumLevels<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jfloatArray {
+    let levels = get_controller()
+        .lock()
+        .map(|ctrl| ctrl.state.spectrum_levels())
+        .unwrap_or([0.0; SPECTRUM_BAND_COUNT]);
+    let array = match env.new_float_array(SPECTRUM_BAND_COUNT as jint) {
+        Ok(array) => array,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if env.set_float_array_region(&array, 0, &levels).is_err() {
+        return std::ptr::null_mut();
+    }
+    array.into_raw()
 }
 
 #[no_mangle]

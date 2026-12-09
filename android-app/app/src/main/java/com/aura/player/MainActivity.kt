@@ -71,8 +71,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -818,6 +820,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
     var realFormat by remember { mutableStateOf("") }
     var trackFormat by remember { mutableStateOf("LOSSLESS") }
     var dspGain by remember { mutableFloatStateOf(1.0f) }
+    var spectrumLevels by remember { mutableStateOf(List(24) { 0f }) }
     val eqGainsDb = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
     var customEqPresets by remember { mutableStateOf(loadCustomEqPresets(context)) }
     var userPlaylists by remember { mutableStateOf(loadUserPlaylists(context)) }
@@ -1037,6 +1040,20 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
         }
         customEqPresets = updated
         return true
+    }
+
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying || !AudioBridge.isNativeLibraryLoaded()) {
+            spectrumLevels = List(24) { 0f }
+            return@LaunchedEffect
+        }
+        while (isPlaying) {
+            spectrumLevels = AudioBridge.nativeGetSpectrumLevels()
+                .take(24)
+                .map { it.coerceIn(0f, 1f) }
+                .let { levels -> levels + List((24 - levels.size).coerceAtLeast(0)) { 0f } }
+            delay(50L)
+        }
     }
 
     fun setPlaybackPlaying(play: Boolean) {
@@ -1514,6 +1531,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         albumName = currentTrack?.album.orEmpty(),
                         artwork = currentArtwork,
                         audioSpecBadge = audioSpecBadge,
+                        spectrumLevels = spectrumLevels,
                         isPlaying = isPlaying,
                         isShuffle = isShuffle,
                         repeatMode = repeatMode,
@@ -1576,6 +1594,7 @@ fun AuraSwayInspiredApp(coreReady: Boolean, precisionBits: Int) {
                         currentTrackName = currentTrackName,
                         currentSubtitle = currentSubtitle,
                         isPlaying = isPlaying,
+                        spectrumLevels = spectrumLevels,
                         userPlaylists = userPlaylists,
                         onCreatePlaylist = { createPlaylist(it) },
                         onRenamePlaylist = { id, name -> renamePlaylist(id, name) },
@@ -1868,6 +1887,7 @@ private fun ExpandedNowPlayingScreen(
     albumName: String,
     artwork: ImageBitmap?,
     audioSpecBadge: String,
+    spectrumLevels: List<Float>,
     isPlaying: Boolean,
     isShuffle: Boolean,
     repeatMode: Int,
@@ -1935,6 +1955,13 @@ private fun ExpandedNowPlayingScreen(
             isPlaying = isPlaying,
             artwork = artwork,
             albumName = albumName
+        )
+
+        SpectrumVisualizer(
+            levels = spectrumLevels,
+            isPlaying = isPlaying,
+            modifier = Modifier.fillMaxWidth().height(62.dp),
+            showLabel = true
         )
 
         Column(
@@ -2556,6 +2583,61 @@ private fun PresetNameDialog(
 }
 
 @Composable
+private fun SpectrumVisualizer(
+    levels: List<Float>,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = false
+) {
+    val barBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(Color(0xFFFFD54A), Color(0xFFA7B8D9), Color(0xFF52617A))
+        )
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.045f))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (showLabel) {
+            Text(
+                text = "ESPECTRO FFT • 30 Hz-18 kHz",
+                color = TextSecondary,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.0.sp
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            for (index in 0 until 24) {
+                val target = levels.getOrElse(index) { 0f }.coerceIn(0f, 1f)
+                val animatedLevel by animateFloatAsState(
+                    targetValue = if (isPlaying) target else 0f,
+                    animationSpec = tween(durationMillis = 90),
+                    label = "spectrumBar$index"
+                )
+                Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    val barHeight = (size.height * animatedLevel).coerceAtLeast(1.dp.toPx())
+                    drawRoundRect(
+                        brush = barBrush,
+                        topLeft = Offset(0f, size.height - barHeight),
+                        size = Size(size.width, barHeight),
+                        cornerRadius = CornerRadius(size.width / 2f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Equalizer5BandCard(
     gainsDb: List<Float>,
     onBandChange: (Int, Float) -> Unit,
@@ -2743,6 +2825,7 @@ private fun CollapsedHomeWithPillPlayer(
     currentTrackName: String,
     currentSubtitle: String,
     isPlaying: Boolean,
+    spectrumLevels: List<Float>,
     userPlaylists: List<UserPlaylist>,
     onCreatePlaylist: (String) -> Boolean,
     onRenamePlaylist: (String, String) -> Boolean,
@@ -2978,9 +3061,15 @@ private fun CollapsedHomeWithPillPlayer(
 
             if (activeSection == LibrarySection.AUDIO_STUDIO) {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    SpectrumVisualizer(
+                        levels = spectrumLevels,
+                        isPlaying = isPlaying,
+                        modifier = Modifier.fillMaxWidth().height(76.dp),
+                        showLabel = true
+                    )
                     EqualizerPresetSelector(
                         presets = eqPresets,
                         gainsDb = eqGainsDb,

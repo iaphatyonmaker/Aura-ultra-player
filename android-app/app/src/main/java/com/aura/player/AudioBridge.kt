@@ -63,6 +63,9 @@ object AudioBridge {
     external fun nativeGetPositionSeconds(): Double
 
     @JvmStatic
+    external fun nativeGetSpectrumLevels(): FloatArray
+
+    @JvmStatic
     external fun nativeGetDurationSeconds(): Double
 
     @JvmStatic
