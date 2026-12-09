@@ -949,7 +949,7 @@ impl AudioOutputCallback for AuraOboeCallback {
                         player.seek_to_seconds(loop_start);
                         self.state
                             .set_position_seconds(loop_start, output_rate as u32);
-                        track_frames_played = 0;
+                        track_frames_played = 0.0;
                         self.position_fractional_frames = 0.0;
                         self.eq.reset_states();
                         continue;
@@ -1157,7 +1157,7 @@ impl AudioOutputCallback for AuraOboeCallback {
                 if !self.promote_preloaded(&mut guard, next_guard) {
                     break;
                 }
-                track_frames_played = 0;
+                track_frames_played = 0.0;
                 continue;
             }
             if output_offset >= audio_data.len() {

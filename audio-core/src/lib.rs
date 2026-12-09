@@ -70,7 +70,7 @@ pub extern "system" fn Java_com_aura_ultraplayer_AudioBridge_nativeSetPitchPrese
                 "No se pudo actualizar el modo de pitch del reproductor: {error}"
             ));
         }
-    }
+    };
 }
 
 #[no_mangle]
