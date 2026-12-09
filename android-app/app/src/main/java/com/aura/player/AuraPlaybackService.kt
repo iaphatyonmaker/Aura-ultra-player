@@ -233,7 +233,7 @@ class AuraPlaybackService : MediaLibraryService() {
         libraryUpdatesJob = libraryScope.launch {
             BackgroundLibraryManager.tracks.collect {
                 notifyBrowserChildren()
-                auraPlayer.invalidateState()
+                auraPlayer.notifyStateChanged()
                 refreshWidgetAsync()
             }
         }
@@ -649,9 +649,9 @@ class AuraPlaybackService : MediaLibraryService() {
     private fun syncPlayerAndWidget() {
         if (::auraPlayer.isInitialized) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                auraPlayer.invalidateState()
+                auraPlayer.notifyStateChanged()
             } else {
-                handler.post { auraPlayer.invalidateState() }
+                handler.post { auraPlayer.notifyStateChanged() }
             }
         }
         refreshWidgetAsync()
@@ -1205,9 +1205,10 @@ class AuraPlaybackService : MediaLibraryService() {
     }
 
     private inner class AuraSimplePlayer(looper: Looper) : SimpleBasePlayer(looper) {
-
+        fun notifyStateChanged() = invalidateState()
         override fun getState(): State {
             val byUri = BackgroundLibraryManager.tracks.value.associateBy { it.uri.toString() }
+            
             val queueUris = PlaybackStateHolder.queueUris
             val resolvedQueue = queueUris.mapIndexedNotNull { idx, uri ->
                 byUri[uri]?.let { idx to it }
