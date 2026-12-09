@@ -151,6 +151,7 @@ private val SubtleBorder = Color.White.copy(alpha = 0.11f)
 private val TextPrimary = Color(0xFFF3F5F8)
 private val TextSecondary = Color(0xFF98A0B0)
 private val SoftAccent = Color(0xFFA7B8D9)
+private val GoldAccent = Color(0xFFFFD54A)
 private val GoldStaticBrush = Brush.linearGradient(
     colors = listOf(
         Color(0xFFB8860B),
